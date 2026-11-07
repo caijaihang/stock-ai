@@ -101,6 +101,21 @@ public class ServiceSettings
     public string TdxInstallDirectory { get; set; } = @"";
 
     /// <summary>
+    /// 通达信授权状态：unauthorized / authorized
+    /// </summary>
+    public string TdxAuthState { get; set; } = "unauthorized";
+
+    /// <summary>
+    /// 通达信 Access Token（授权后获取）
+    /// </summary>
+    public string TdxAccessToken { get; set; } = "";
+
+    /// <summary>
+    /// 通达信授权过期时间戳
+    /// </summary>
+    public DateTime TdxAuthExpiresAt { get; set; }
+
+    /// <summary>
     /// 通达信行情文件目录（导出 CSV 放这里；留空则自动使用 data/market）
     /// </summary>
     public string TongDaXinExportDirectory { get; set; } = "";

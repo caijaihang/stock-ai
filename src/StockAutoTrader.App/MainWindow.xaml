@@ -126,11 +126,13 @@
                             <Button Content="删除" Command="{Binding DeleteStockCommand}" Width="70" Height="26" Margin="3" Background="#FF757575" Foreground="White" BorderThickness="0"/>
                             <Button Content="启停" Command="{Binding ToggleStockCommand}" Width="70" Height="26" Margin="3"/>
                             <Button Content="导入自选股" Command="{Binding ImportWatchlistCommand}" Width="90" Height="26" Margin="3" Background="#FF9C27B0" Foreground="White" BorderThickness="0"/>
+                            <Button Content="分组" Command="{Binding GroupStocksCommand}" Width="70" Height="26" Margin="3"/>
                         </WrapPanel>
                     </Border>
-                    <DataGrid Grid.Row="1" ItemsSource="{Binding Stocks}" SelectedItem="{Binding SelectedStock}"
+                    <DataGrid Grid.Row="1" x:Name="StockDataGrid" ItemsSource="{Binding Stocks}" SelectedItem="{Binding SelectedStock}"
                               AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal"
-                              RowHeaderWidth="0" AlternatingRowBackground="#FFF9F9F9">
+                              RowHeaderWidth="0" AlternatingRowBackground="#FFF9F9F9"
+                              MouseDoubleClick="StockDataGrid_MouseDoubleClick">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="代码" Binding="{Binding StockCode}" Width="70"/>
                             <DataGridTextColumn Header="名称" Binding="{Binding StockName}" Width="80"/>
@@ -180,7 +182,7 @@
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
-                        <RowDefinition Height="220"/>
+                        <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <DataGrid Grid.Row="0" ItemsSource="{Binding Positions}" SelectedItem="{Binding SelectedPosition}" AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal">
                         <DataGrid.Columns>
@@ -201,10 +203,32 @@
                             <DataGridTextColumn Header="盈亏率%" Binding="{Binding UnrealizedPnlPercent, StringFormat={}{0:F2}}" Width="100"/>
                         </DataGrid.Columns>
                     </DataGrid>
-                    <!-- 价格走势图（选中持仓的历史价格） -->
-                    <Border Grid.Row="1" BorderBrush="#E0E0E0" BorderThickness="0,1,0,0" Padding="8">
-                        <vc:CartesianChart Series="{Binding PriceChartSeries}" LegendPosition="Hidden" Height="200"/>
-                    </Border>
+                    <!-- 图表区：饼图（仓位分布） + 柱状图（盈亏对比） + 选中持仓价格走势 -->
+                    <Grid Grid.Row="1" Height="220" Margin="0,8,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="280"/>
+                            <ColumnDefinition Width="280"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" BorderBrush="#E0E0E0" BorderThickness="0,1,1,0" Padding="4">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="仓位分布" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
+                                <vc:PieChart Series="{Binding PositionPieSeries}" LegendPosition="Right" Height="190"/>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="1" BorderBrush="#E0E0E0" BorderThickness="0,1,1,0" Padding="4">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="盈亏对比" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
+                                <vc:CartesianChart Series="{Binding ProfitLossColumnSeries}" LegendPosition="Hidden" Height="190"/>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" BorderBrush="#E0E0E0" BorderThickness="0,1,0,0" Padding="4">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Top" Text="选中持仓价格走势" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
+                                <vc:CartesianChart Series="{Binding PriceChartSeries}" LegendPosition="Hidden" Height="190"/>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
                 </Grid>
             </TabItem>
 
@@ -307,6 +331,7 @@
                                 <ComboBox Height="28" SelectedItem="{Binding SettingsMarketProvider}">
                                     <ComboBoxItem Content="Simulated"/>
                                     <ComboBoxItem Content="TongDaXin"/>
+                                    <ComboBoxItem Content="TongDaXinMemory"/>
                                     <ComboBoxItem Content="TongHuaShun"/>
                                     <ComboBoxItem Content="WebSocket"/>
                                 </ComboBox>
@@ -367,6 +392,12 @@
                             </StackPanel>
                         </UniformGrid>
 
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
+                            <Button Content="🔐 通达信授权" Command="{Binding ShowTdxAuthCommand}" Width="140" Height="30" Margin="0,0,10,0" Background="#FF9C27B0" Foreground="White" BorderThickness="0"/>
+                            <TextBlock Text="{Binding TdxAuthStatusText}" VerticalAlignment="Center" Foreground="#666"/>
+                            <Button Content="撤销授权" Command="{Binding RevokeTdxAuthCommand}" Width="90" Height="30" Margin="10,0,0,0"/>
+                        </StackPanel>
+
                         <TextBlock Text="AI 选股" FontSize="14" FontWeight="Bold" Margin="0,0,0,10"/>
                         <UniformGrid Columns="2" Margin="0,0,0,20">
                             <StackPanel Margin="0,0,20,10">
@@ -410,6 +441,13 @@
                     </Grid.RowDefinitions>
                     <Border Grid.Row="0" Background="White" Padding="10" Margin="0,0,0,8" CornerRadius="4" BorderBrush="#FFDDDDDD" BorderThickness="1">
                         <StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+                                <TextBlock Text="模式:" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ComboBox Width="120" Height="26" SelectedItem="{Binding AiInputMode}">
+                                    <ComboBoxItem Content="自然语言"/>
+                                    <ComboBoxItem Content="公式"/>
+                                </ComboBox>
+                            </StackPanel>
                             <TextBlock Text="输入选股条件（自然语言或公式，如：市盈率小于20且净利润增长大于30%）" Margin="0,0,0,5"/>
                             <TextBox Text="{Binding AiCondition}" Height="60" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
                             <StackPanel Orientation="Horizontal">

@@ -11,13 +11,15 @@ public static class MarketDataProviderFactory
     /// <summary>
     /// 创建行情源实例
     /// </summary>
-    public static IMarketDataProvider Create(ServiceSettings settings)
+    public static IMarketDataProvider Create(ServiceSettings settings, ILoggerService? logger = null)
     {
         return settings.MarketDataProvider.ToLowerInvariant() switch
         {
             "tongdaxin" => new TongDaXinMarketDataProvider(
                 settings.ResolveTongDaXinExportDirectory(),
                 settings.TdxInstallDirectory),
+            "tdxmemory" when logger != null => new TdxMemoryMarketDataProvider(settings, logger),
+            "tdxmemory" => throw new InvalidOperationException("TdxMemory 行情源需要注入 ILoggerService"),
             "tonghuashun" => new TongHuaShunMarketDataProvider(
                 settings.ResolveTongHuaShunExportDirectory()),
             "websocket" => new WebSocketMarketDataProvider(

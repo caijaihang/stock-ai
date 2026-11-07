@@ -17,9 +17,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
-  <!-- 运行时 GC 配置（限制堆大小，适配 3GB 可用内存） -->
+  <!-- 运行时 GC 配置：硬限制 2GB 堆大小（适配 Win7 2-4GB 物理内存） -->
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimitPercent" Value="60" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="2147483648" />
     <RuntimeHostConfigurationOption Include="System.GC.HighMemoryPercent" Value="85" />
     <RuntimeHostConfigurationOption Include="System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization" Value="false" />
   </ItemGroup>

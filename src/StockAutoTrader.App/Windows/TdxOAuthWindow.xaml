@@ -1,0 +1,67 @@
+<Window x:Class="StockAutoTrader.App.Windows.TdxOAuthWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="通达信授权" Width="520" Height="380"
+        WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Height" Value="30"/>
+            <Setter Property="Margin" Value="4"/>
+            <Setter Property="Padding" Value="10,0"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- 标题 -->
+        <StackPanel Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="🔐 通达信授权" FontSize="18" FontWeight="Bold"/>
+            <TextBlock Text="首次使用「内存直读」行情源需要授权" Foreground="#888" Margin="0,4,0,0"/>
+        </StackPanel>
+
+        <!-- 步骤 1 -->
+        <Border Grid.Row="1" Background="#FFF5F5F5" Padding="12" CornerRadius="6" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock Text="步骤 1：在浏览器中打开授权链接" FontWeight="Bold"/>
+                <TextBox x:Name="AuthUrlBox" IsReadOnly="True" Margin="0,8,0,4" TextWrapping="Wrap" Height="Auto" Text="{Binding AuthUrl, UpdateSourceTrigger=PropertyChanged}"/>
+                <StackPanel Orientation="Horizontal">
+                    <Button Content="📋 复制链接" Click="CopyUrlBtn_Click"/>
+                    <Button Content="🌐 在浏览器打开" Click="OpenBrowserBtn_Click" Background="#FF2196F3" Foreground="White" BorderThickness="0"/>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- 步骤 2 -->
+        <Border Grid.Row="2" Background="#FFF5F5F5" Padding="12" CornerRadius="6" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock Text="步骤 2：授权后，浏览器会重定向到本地回调页面" FontWeight="Bold"/>
+                <TextBlock Text="本地监听地址：http://localhost:19876/callback" Foreground="#888" FontSize="11" Margin="0,4,0,0"/>
+            </StackPanel>
+        </Border>
+
+        <!-- 步骤 3 -->
+        <Border Grid.Row="3" Background="#FFF5F5F5" Padding="12" CornerRadius="6" Margin="0,0,0,8">
+            <StackPanel>
+                <TextBlock Text="步骤 3：点击下方按钮开始等待回调（120秒）" FontWeight="Bold"/>
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                    <Button x:Name="WaitBtn" Content="⏳ 开始等待回调" Click="WaitCallbackBtn_Click" Background="#FF4CAF50" Foreground="White" BorderThickness="0"/>
+                    <Button Content="手动输入授权码" Click="ManualCodeBtn_Click"/>
+                </StackPanel>
+                <TextBlock x:Name="StatusText" Text="就绪" Foreground="#666" Margin="0,8,0,0"/>
+                <TextBox x:Name="ManualCodeBox" Visibility="Collapsed" Margin="0,4,0,0" Height="28"/>
+                <Button x:Name="ConfirmManualBtn" Content="确认" Visibility="Collapsed" Click="ConfirmManualBtn_Click" Width="80"/>
+            </StackPanel>
+        </Border>
+
+        <!-- 底部 -->
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button Content="关闭" Click="CloseBtn_Click"/>
+        </StackPanel>
+    </Grid>
+</Window>

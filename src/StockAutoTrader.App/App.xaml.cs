@@ -84,7 +84,11 @@ public partial class App : Application
         services.AddScoped<IAccountManager, EfAccountManager>();
         services.AddScoped<ITradeQueryService, EfTradeQueryService>();
 
-        services.AddSingleton<IMarketDataProvider>(_ => MarketDataProviderFactory.Create(settings));
+        services.AddSingleton<IMarketDataProvider>(provider =>
+        {
+            var logger = provider.GetRequiredService<ILoggerService>();
+            return MarketDataProviderFactory.Create(settings, logger);
+        });
         services.AddSingleton<ITradeExecutor>(provider =>
         {
             var factory = provider.GetRequiredService<IDbContextFactory<TradingDbContext>>();
@@ -103,6 +107,7 @@ public partial class App : Application
         services.AddSingleton<PythonBridgeService>();
         services.AddSingleton<ExternalTradingAppLauncher>();
         services.AddSingleton<MemoryMonitorService>();
+        services.AddSingleton<TdxOAuthService>();
         services.AddSingleton<ITradingService>(provider =>
         {
             var market = provider.GetRequiredService<IMarketDataProvider>();

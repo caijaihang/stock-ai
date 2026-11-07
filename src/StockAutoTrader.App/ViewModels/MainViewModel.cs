@@ -31,6 +31,7 @@ public partial class MainViewModel : ObservableObject
     private readonly AiStockSelector _aiStockSelector;
     private readonly TradingDiaryService _diaryService;
     private readonly StrategySquareService _strategyService;
+    private readonly TdxOAuthService _tdxAuthService;
     private readonly DispatcherTimer _uiTimer;
 
     [ObservableProperty] private Account _account = new();
@@ -47,13 +48,20 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private Order? _selectedOrder;
     [ObservableProperty] private Position? _selectedPosition;
     [ObservableProperty] private ISeries[] _priceChartSeries = Array.Empty<ISeries>();
+    [ObservableProperty] private ISeries[] _positionPieSeries = Array.Empty<ISeries>();
+    [ObservableProperty] private ISeries[] _profitLossColumnSeries = Array.Empty<ISeries>();
+    [ObservableProperty] private string _tdxAuthStatusText = "未授权";
 
     // AI 选股
     [ObservableProperty] private string _aiCondition = string.Empty;
     [ObservableProperty] private string _aiMarket = "all";
     [ObservableProperty] private int _aiMaxCount = 50;
+    [ObservableProperty] private string _aiInputMode = "自然语言";
     [ObservableProperty] private ObservableCollection<StockRow> _aiResults = new();
     [ObservableProperty] private StockRow? _selectedAiResult;
+
+    // 股票分组
+    [ObservableProperty] private ObservableCollection<StockGroup> _stockGroups = new();
 
     // 交易日记
     [ObservableProperty] private string _diaryTitle = string.Empty;
@@ -118,10 +126,12 @@ public partial class MainViewModel : ObservableObject
         _aiStockSelector = App.ServiceProvider.GetRequiredService<AiStockSelector>();
         _diaryService = App.ServiceProvider.GetRequiredService<TradingDiaryService>();
         _strategyService = App.ServiceProvider.GetRequiredService<StrategySquareService>();
+        _tdxAuthService = App.ServiceProvider.GetRequiredService<TdxOAuthService>();
 
         LoadSettingsToUi();
         LoadDiary();
         LoadStrategies();
+        UpdateTdxAuthStatus();
 
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _uiTimer.Tick += async (_, _) => await RefreshUiAsync();
@@ -351,7 +361,26 @@ public partial class MainViewModel : ObservableObject
         StatusText = "AI 选股中...";
         try
         {
-            var results = await _aiStockSelector.SelectAsync(AiCondition, AiMarket, AiMaxCount);
+            List<AiStockSelector.StockResult> results;
+
+            if (AiInputMode == "公式")
+            {
+                // 公式模式：优先走 AI API 路径（由 AiStockSelector 根据配置决定远程还是本地回退）
+                // AiStockSelector.SelectAsync 本身就支持把公式字符串当 condition 传给远程 API
+                results = await _aiStockSelector.SelectAsync(AiCondition, AiMarket, AiMaxCount);
+                if (results.Count == 0)
+                {
+                    // 如果 AI 路径返回空，尝试本地回退：对已监控股票用 StockFormulaParser.SelectByFormula 筛选
+                    var fallback = TryLocalFormulaFallback(AiCondition);
+                    if (fallback.Count > 0)
+                        results = fallback;
+                }
+            }
+            else
+            {
+                results = await _aiStockSelector.SelectAsync(AiCondition, AiMarket, AiMaxCount);
+            }
+
             AiResults.Clear();
             if (results.Count == 0)
             {
@@ -374,7 +403,7 @@ public partial class MainViewModel : ObservableObject
                     AiResults.Add(row);
                 }
             }
-            _logger.Info($"AI 选股完成，返回 {results.Count} 只", "AI");
+            _logger.Info($"AI 选股完成（模式：{AiInputMode}），返回 {results.Count} 只", "AI");
         }
         catch (Exception ex)
         {
@@ -383,6 +412,42 @@ public partial class MainViewModel : ObservableObject
         finally
         {
             StatusText = IsRunning ? "运行中" : "已停止";
+        }
+    }
+
+    /// <summary>
+    /// 本地公式回退：对已监控股票用 StockFormulaParser 过滤
+    /// </summary>
+    private List<AiStockSelector.StockResult> TryLocalFormulaFallback(string formula)
+    {
+        try
+        {
+            if (Stocks.Count == 0) return new List<AiStockSelector.StockResult>();
+            // 简化：对每只已监控股票构造一个包含当前价的 KlinePoint 列表（取最近一次快照作 Close）
+            var stockData = new Dictionary<string, List<StockFormulaParser.KlinePoint>>();
+            foreach (var row in Stocks)
+            {
+                stockData[row.StockCode] = new List<StockFormulaParser.KlinePoint>
+                {
+                    new() { Close = row.CurrentPrice, Open = row.CurrentPrice, High = row.CurrentPrice, Low = row.CurrentPrice, Volume = 0 }
+                };
+            }
+            var matched = StockFormulaParser.SelectByFormula(formula, stockData);
+            var results = new List<AiStockSelector.StockResult>();
+            foreach (var code in matched)
+            {
+                var row = Stocks.FirstOrDefault(s => s.StockCode == code);
+                results.Add(new AiStockSelector.StockResult
+                {
+                    StockCode = code,
+                    StockName = row?.StockName ?? code
+                });
+            }
+            return results;
+        }
+        catch
+        {
+            return new List<AiStockSelector.StockResult>();
         }
     }
 
@@ -840,5 +905,121 @@ public partial class MainViewModel : ObservableObject
                 LineSmoothness = 0.5
             }
         };
+
+        // 饼图：仓位分布（按市值）
+        if (Positions.Count > 0)
+        {
+            PositionPieSeries = new ISeries[]
+            {
+                new PieSeries<Position>
+                {
+                    Name = "仓位分布",
+                    Values = Positions.ToList(),
+                    ScalesYAt = 0,
+                    InnerRadius = 50,
+                    RelativeOuterRadius = 0.9,
+                    Fill = null,
+                    Mapping = (p, _) => new double[] { (double)p.MarketValue }
+                }
+            };
+        }
+        else
+        {
+            PositionPieSeries = Array.Empty<ISeries>();
+        }
+
+        // 柱状图：盈亏对比（每只持仓的浮动盈亏）
+        if (Positions.Count > 0)
+        {
+            ProfitLossColumnSeries = new ISeries[]
+            {
+                new ColumnSeries<double>
+                {
+                    Name = "浮动盈亏",
+                    Values = Positions.Select(p => (double)p.UnrealizedPnl).ToArray(),
+                    ScalesYAt = 0
+                }
+            };
+        }
+        else
+        {
+            ProfitLossColumnSeries = Array.Empty<ISeries>();
+        }
     }
+
+    private void UpdateTdxAuthStatus()
+    {
+        TdxAuthStatusText = _tdxAuthService.IsAuthorized
+            ? $"✅ 已授权（过期 {_settings.TdxAuthExpiresAt:yyyy-MM-dd HH:mm}）"
+            : "❌ 未授权";
+    }
+
+    [RelayCommand]
+    private void ShowTdxAuth()
+    {
+        var window = new StockAutoTrader.App.Windows.TdxOAuthWindow(_tdxAuthService)
+        {
+            Owner = Application.Current.MainWindow
+        };
+        window.ShowDialog();
+        UpdateTdxAuthStatus();
+        SaveSettingsCommand.Execute(null); // 授权后立即持久化
+    }
+
+    [RelayCommand]
+    private void RevokeTdxAuth()
+    {
+        if (MessageBox.Show("确定撤销通达信授权？", "确认", MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+            return;
+        _tdxAuthService.Revoke();
+        UpdateTdxAuthStatus();
+        SaveSettingsCommand.Execute(null);
+    }
+
+    /// <summary>
+    /// 将选中股票分到指定分组
+    /// </summary>
+    [RelayCommand]
+    private void GroupStocks()
+    {
+        if (SelectedStock == null)
+        {
+            MessageBox.Show("请先选择一只股票");
+            return;
+        }
+
+        var groupName = Microsoft.VisualBasic.Interaction.InputBox(
+            $"请输入分组名称（将 {SelectedStock.StockCode} {SelectedStock.StockName} 分到该分组）",
+            "分组管理",
+            "自选股");
+
+        if (string.IsNullOrWhiteSpace(groupName)) return;
+
+        var group = StockGroups.FirstOrDefault(g => g.Name == groupName);
+        if (group == null)
+        {
+            group = new StockGroup { Name = groupName };
+            StockGroups.Add(group);
+        }
+
+        if (!group.Codes.Contains(SelectedStock.StockCode))
+        {
+            group.Codes.Add(SelectedStock.StockCode);
+            _logger.Info($"将 {SelectedStock.StockCode} 分到分组「{groupName}」", "UI");
+            MessageBox.Show($"已将 {SelectedStock.StockCode} 分到分组「{groupName}」\n当前分组共 {group.Codes.Count} 只股票");
+        }
+        else
+        {
+            MessageBox.Show($"{SelectedStock.StockCode} 已在分组「{groupName}」中");
+        }
+    }
+}
+
+/// <summary>
+/// 股票分组
+/// </summary>
+public class StockGroup
+{
+    public string Name { get; set; } = string.Empty;
+    public ObservableCollection<string> Codes { get; set; } = new();
 }
