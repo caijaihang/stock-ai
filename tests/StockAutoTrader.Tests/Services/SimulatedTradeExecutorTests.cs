@@ -37,7 +37,13 @@ public class SimulatedTradeExecutorTests : IDisposable
         _accountManager = new EfAccountManager(_contextFactory);
         _accountManager.InitializeAsync(100000m).GetAwaiter().GetResult();
 
-        _executor = TradeExecutorFactory.Create(new ServiceSettings(), _contextFactory, logger, notifications);
+        _executor = new SimulatedTradeExecutor(
+            new EfOrderManager(_contextFactory),
+            new EfPositionManager(_contextFactory),
+            _accountManager,
+            _contextFactory,
+            logger,
+            notifications);
     }
 
     /// <summary>

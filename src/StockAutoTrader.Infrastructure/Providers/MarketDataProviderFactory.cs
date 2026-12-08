@@ -18,14 +18,15 @@ public static class MarketDataProviderFactory
             "tongdaxin" => new TongDaXinMarketDataProvider(
                 settings.ResolveTongDaXinExportDirectory(),
                 settings.TdxInstallDirectory),
-            "tdxmemory" when logger != null => new TdxMemoryMarketDataProvider(settings, logger),
-            "tdxmemory" => throw new InvalidOperationException("TdxMemory 行情源需要注入 ILoggerService"),
+            "tdxquant" or "tdxmemory" when logger != null => new TdxQuantMarketDataProvider(settings, logger),
+            "tdxquant" or "tdxmemory" => throw new InvalidOperationException("TdxQuant 行情源需要注入 ILoggerService"),
             "tonghuashun" => new TongHuaShunMarketDataProvider(
                 settings.ResolveTongHuaShunExportDirectory()),
             "websocket" => new WebSocketMarketDataProvider(
                 settings.WebSocketServerUrl,
                 settings.WebSocketApiKey),
-            _ => new SimulatedMarketDataProvider(0.005)
+            "simulated" => throw new InvalidOperationException("生产运行已禁用模拟行情，请改用 TdxQuant"),
+            _ => throw new InvalidOperationException($"未知行情源：{settings.MarketDataProvider}")
         };
     }
 }

@@ -1,22 +1,22 @@
-using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using StockAutoTrader.Infrastructure.Services;
 
 namespace StockAutoTrader.Infrastructure.Services;
 
 /// <summary>
-/// AI 选股服务
-/// 根据用户输入的选股条件（自然语言或公式）调用 AI 接口返回匹配的股票列表
-/// 支持对接通达信/同花顺选股公式，也可调用外部 AI 选股 API
+/// AI 选股服务，仅返回已配置远程接口提供的真实选股结果。
 /// </summary>
 public class AiStockSelector
 {
+    private static readonly HashSet<string> SupportedMarkets =
+        new(StringComparer.OrdinalIgnoreCase) { "all", "sh", "sz", "cyb", "kcb" };
+
     private readonly ServiceSettings _settings;
     private readonly HttpClient _httpClient;
 
     /// <summary>
-    /// AI 选股结果项
+    /// AI 选股结果项。
     /// </summary>
     public class StockResult
     {
@@ -24,169 +24,366 @@ public class AiStockSelector
         public string StockName { get; set; } = string.Empty;
     }
 
+    /// <summary>
+    /// 使用生产环境默认 HTTP 客户端创建选股服务。
+    /// </summary>
     public AiStockSelector(ServiceSettings settings)
+        : this(settings, new HttpClient { Timeout = TimeSpan.FromSeconds(30) })
     {
-        _settings = settings;
-        _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
     }
 
     /// <summary>
-    /// 根据条件选股
+    /// 使用调用方提供的 HTTP 客户端创建选股服务，便于复用连接和测试。
     /// </summary>
-    /// <param name="condition">选股条件（自然语言描述，如"市盈率小于20且净利润增长大于30%"）</param>
-    /// <param name="market">市场筛选：all / sh / sz / cyb（创业板）/ kcb（科创板）</param>
-    /// <param name="maxCount">返回最大数量</param>
-    /// <returns>匹配的股票列表（含代码和名称）</returns>
-    public async Task<List<StockResult>> SelectAsync(string condition, string market = "all", int maxCount = 50)
+    public AiStockSelector(ServiceSettings settings, HttpClient httpClient)
     {
-        // 1. 如果配置了 AI 选股 API，优先调用远程接口
-        if (!string.IsNullOrWhiteSpace(_settings.AiStockApiUrl))
+        _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    }
+
+    /// <summary>
+    /// 调用远程 AI 接口选股，并校验、规范化和限制返回结果。
+    /// </summary>
+    /// <param name="condition">选股条件（自然语言描述或公式）。</param>
+    /// <param name="market">市场筛选：all / sh / sz / cyb / kcb。</param>
+    /// <param name="maxCount">返回最大数量，必须大于零。</param>
+    /// <param name="cancellationToken">取消令牌。</param>
+    public async Task<List<StockResult>> SelectAsync(
+        string condition,
+        string market = "all",
+        int maxCount = 50,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(condition))
         {
-            try
-            {
-                var remote = await CallRemoteApiAsync(condition, market, maxCount);
-                if (remote.Count > 0) return remote;
-            }
-            catch
-            {
-                // 远程调用失败，回退到本地规则匹配
-            }
+            throw new ArgumentException("选股条件不能为空。", nameof(condition));
         }
 
-        // 2. 回退：本地规则匹配（解析常见选股条件关键词）
-        return MatchByLocalRules(condition, market, maxCount);
+        if (maxCount <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCount), "返回数量必须大于零。");
+        }
+
+        var normalizedMarket = NormalizeMarket(market);
+        var apiUri = GetApiUri();
+        cancellationToken.ThrowIfCancellationRequested();
+        var remoteResults = await CallRemoteApiAsync(
+            condition.Trim(),
+            normalizedMarket,
+            maxCount,
+            apiUri,
+            cancellationToken).ConfigureAwait(false);
+        return FilterResults(remoteResults, normalizedMarket, maxCount);
     }
 
     /// <summary>
-    /// 调用远程 AI 选股 API
+    /// 校验市场参数并统一为小写。
     /// </summary>
-    private async Task<List<StockResult>> CallRemoteApiAsync(string condition, string market, int maxCount)
+    private static string NormalizeMarket(string market)
     {
-        var payload = new
+        if (string.IsNullOrWhiteSpace(market) || !SupportedMarkets.Contains(market.Trim()))
         {
-            condition,
-            market,
-            maxCount
-        };
-        var json = JsonSerializer.Serialize(payload);
-        var content = new StringContent(json, Encoding.UTF8, "application/json");
+            throw new ArgumentException("市场仅支持 all、sh、sz、cyb、kcb。", nameof(market));
+        }
 
+        return market.Trim().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// 校验远程接口配置，只允许绝对 HTTP/HTTPS 地址。
+    /// </summary>
+    private Uri GetApiUri()
+    {
+        var configuredUrl = _settings.AiStockApiUrl;
+        if (string.IsNullOrWhiteSpace(configuredUrl))
+        {
+            throw new InvalidOperationException("未配置 AiStockApiUrl，无法执行真实 AI 选股。");
+        }
+
+        if (!Uri.TryCreate(configuredUrl.Trim(), UriKind.Absolute, out var apiUri) ||
+            (apiUri.Scheme != Uri.UriSchemeHttp && apiUri.Scheme != Uri.UriSchemeHttps) ||
+            string.IsNullOrWhiteSpace(apiUri.Host))
+        {
+            throw new InvalidOperationException(
+                $"AiStockApiUrl 不是有效的绝对 HTTP/HTTPS 地址：{configuredUrl}");
+        }
+
+        return apiUri;
+    }
+
+    /// <summary>
+    /// 发送真实远程请求并解析响应，不在失败时生成本地替代结果。
+    /// </summary>
+    private async Task<List<StockResult>> CallRemoteApiAsync(
+        string condition,
+        string market,
+        int maxCount,
+        Uri apiUri,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, apiUri);
+        var payload = JsonSerializer.Serialize(new { condition, market, maxCount });
+        request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
         if (!string.IsNullOrWhiteSpace(_settings.AiStockApiKey))
         {
-            _httpClient.DefaultRequestHeaders.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _settings.AiStockApiKey);
+            request.Headers.Authorization = new AuthenticationHeaderValue(
+                "Bearer",
+                _settings.AiStockApiKey.Trim());
         }
 
-        var response = await _httpClient.PostAsync(_settings.AiStockApiUrl, content);
-        response.EnsureSuccessStatusCode();
+        using var response = await SendAsync(request, apiUri, cancellationToken).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"AI 选股接口 {apiUri} 返回 HTTP {(int)response.StatusCode} " +
+                $"({response.ReasonPhrase})。");
+        }
 
-        var responseJson = await response.Content.ReadAsStringAsync();
-        return ParseApiResponse(responseJson);
+        var responseJson = await ReadResponseAsync(response, apiUri, cancellationToken)
+            .ConfigureAwait(false);
+        return ParseApiResponse(responseJson, apiUri);
     }
 
     /// <summary>
-    /// 解析 API 返回的 JSON（支持多种格式）
+    /// 发送请求并为网络或超时错误补充接口上下文。
     /// </summary>
-    private static List<StockResult> ParseApiResponse(string json)
+    private async Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request,
+        Uri apiUri,
+        CancellationToken cancellationToken)
     {
-        var results = new List<StockResult>();
         try
         {
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-
-            // 尝试 data.codes 数组
-            if (root.TryGetProperty("data", out var data) && data.TryGetProperty("codes", out var codesEl))
-            {
-                foreach (var c in codesEl.EnumerateArray())
-                {
-                    var code = c.GetString();
-                    if (!string.IsNullOrWhiteSpace(code)) results.Add(new StockResult { StockCode = NormalizeCode(code) });
-                }
-                return results;
-            }
-
-            // 尝试顶层 codes 数组
-            if (root.TryGetProperty("codes", out var codesEl2))
-            {
-                foreach (var c in codesEl2.EnumerateArray())
-                {
-                    var code = c.GetString();
-                    if (!string.IsNullOrWhiteSpace(code)) results.Add(new StockResult { StockCode = NormalizeCode(code) });
-                }
-                return results;
-            }
-
-            // 尝试 stocks 数组，每项含 code 和 name 字段
-            if (root.TryGetProperty("stocks", out var stocks))
-            {
-                foreach (var s in stocks.EnumerateArray())
-                {
-                    if (s.TryGetProperty("code", out var codeEl))
-                    {
-                        var code = codeEl.GetString();
-                        if (!string.IsNullOrWhiteSpace(code))
-                        {
-                            var name = string.Empty;
-                            if (s.TryGetProperty("name", out var nameEl)) name = nameEl.GetString() ?? string.Empty;
-                            results.Add(new StockResult { StockCode = NormalizeCode(code), StockName = name });
-                        }
-                    }
-                }
-            }
+            return await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // 解析失败返回空
+            throw;
         }
+        catch (Exception exception) when (
+            exception is HttpRequestException or IOException or OperationCanceledException)
+        {
+            throw new HttpRequestException($"调用 AI 选股接口 {apiUri} 失败或超时。", exception);
+        }
+    }
+
+    /// <summary>
+    /// 读取响应正文并为读取错误补充接口上下文。
+    /// </summary>
+    private static async Task<string> ReadResponseAsync(
+        HttpResponseMessage response,
+        Uri apiUri,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is HttpRequestException or IOException or OperationCanceledException)
+        {
+            throw new HttpRequestException($"读取 AI 选股接口 {apiUri} 的响应失败或超时。", exception);
+        }
+    }
+
+    /// <summary>
+    /// 解析 codes、stocks 或 data.codes 响应结构，契约错误明确抛出。
+    /// </summary>
+    private static List<StockResult> ParseApiResponse(string json, Uri apiUri)
+    {
+        using var document = ParseJson(json, apiUri);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw CreateJsonError(apiUri, "根节点必须是对象。");
+        }
+
+        if (root.TryGetProperty("codes", out var codes))
+        {
+            return ParseCodes(codes, apiUri);
+        }
+
+        if (root.TryGetProperty("stocks", out var stocks))
+        {
+            return ParseStocks(stocks, apiUri);
+        }
+
+        if (root.TryGetProperty("data", out var data) &&
+            data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("codes", out var nestedCodes))
+        {
+            return ParseCodes(nestedCodes, apiUri);
+        }
+
+        throw CreateJsonError(apiUri, "缺少 codes、stocks 或 data.codes 数组。");
+    }
+
+    /// <summary>
+    /// 解析 JSON 文档并保留原始解析异常。
+    /// </summary>
+    private static JsonDocument ParseJson(string json, Uri apiUri)
+    {
+        try
+        {
+            return JsonDocument.Parse(json);
+        }
+        catch (JsonException exception)
+        {
+            throw CreateJsonError(apiUri, "正文不是有效 JSON。", exception);
+        }
+    }
+
+    /// <summary>
+    /// 解析纯代码数组，跳过非字符串和空白项。
+    /// </summary>
+    private static List<StockResult> ParseCodes(JsonElement codes, Uri apiUri)
+    {
+        EnsureArray(codes, apiUri, "codes");
+        var results = new List<StockResult>();
+        foreach (var item in codes.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var code = item.GetString();
+            if (!string.IsNullOrWhiteSpace(code))
+            {
+                results.Add(new StockResult { StockCode = code });
+            }
+        }
+
         return results;
     }
 
     /// <summary>
-    /// 本地规则匹配：解析条件中的关键词，返回一些示例股票代码
-    /// 注意：这是兜底逻辑，实际选股应通过 API 或通达信公式
+    /// 解析包含 code/name 的对象数组，跳过缺少有效代码的项。
     /// </summary>
-    private static List<StockResult> MatchByLocalRules(string condition, string market, int maxCount)
+    private static List<StockResult> ParseStocks(JsonElement stocks, Uri apiUri)
     {
-        // 兜底：返回一组示例蓝筹股代码（实际使用时应通过 API 获取真实结果）
-        var pool = new List<StockResult>
+        EnsureArray(stocks, apiUri, "stocks");
+        var results = new List<StockResult>();
+        foreach (var item in stocks.EnumerateArray())
         {
-            new() { StockCode = "600519", StockName = "贵州茅台" },
-            new() { StockCode = "000858", StockName = "五粮液" },
-            new() { StockCode = "601318", StockName = "中国平安" },
-            new() { StockCode = "000001", StockName = "平安银行" },
-            new() { StockCode = "600036", StockName = "招商银行" },
-            new() { StockCode = "000333", StockName = "美的集团" },
-            new() { StockCode = "600276", StockName = "恒瑞医药" },
-            new() { StockCode = "002594", StockName = "比亚迪" },
-            new() { StockCode = "601012", StockName = "隆基绿能" },
-            new() { StockCode = "300750", StockName = "宁德时代" },
-            new() { StockCode = "600030", StockName = "中信证券" },
-            new() { StockCode = "601899", StockName = "紫金矿业" },
-            new() { StockCode = "002475", StockName = "立讯精密" },
-            new() { StockCode = "600887", StockName = "伊利股份" },
-            new() { StockCode = "601166", StockName = "兴业银行" },
-        };
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("code", out var codeElement) ||
+                codeElement.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
 
-        // 根据市场过滤
-        var filtered = market switch
-        {
-            "sh" => pool.Where(c => c.StockCode.StartsWith("6")).ToList(),
-            "sz" => pool.Where(c => c.StockCode.StartsWith("0") || c.StockCode.StartsWith("3")).ToList(),
-            "cyb" => pool.Where(c => c.StockCode.StartsWith("3")).ToList(),
-            "kcb" => pool.Where(c => c.StockCode.StartsWith("688")).ToList(),
-            _ => pool
-        };
+            var code = codeElement.GetString();
+            if (string.IsNullOrWhiteSpace(code))
+            {
+                continue;
+            }
 
-        return filtered.Take(maxCount).ToList();
+            var name = item.TryGetProperty("name", out var nameElement) &&
+                nameElement.ValueKind == JsonValueKind.String
+                ? nameElement.GetString() ?? string.Empty
+                : string.Empty;
+            results.Add(new StockResult { StockCode = code, StockName = name });
+        }
+
+        return results;
     }
 
     /// <summary>
-    /// 规范化股票代码为 6 位
+    /// 确认响应字段类型符合数组约定。
+    /// </summary>
+    private static void EnsureArray(JsonElement element, Uri apiUri, string field)
+    {
+        if (element.ValueKind != JsonValueKind.Array)
+        {
+            throw CreateJsonError(apiUri, $"{field} 必须是数组。");
+        }
+    }
+
+    /// <summary>
+    /// 过滤无效代码、按市场筛选、去重并应用最大返回数量。
+    /// </summary>
+    private static List<StockResult> FilterResults(
+        IEnumerable<StockResult> source,
+        string market,
+        int maxCount)
+    {
+        var results = new List<StockResult>();
+        var seenCodes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in source)
+        {
+            var code = NormalizeCode(item.StockCode);
+            if (code.Length == 0 || !IsInMarket(code, market) || !seenCodes.Add(code))
+            {
+                continue;
+            }
+
+            results.Add(new StockResult { StockCode = code, StockName = item.StockName.Trim() });
+            if (results.Count >= maxCount)
+            {
+                break;
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// 判断六位股票代码是否属于目标市场。
+    /// </summary>
+    private static bool IsInMarket(string code, string market)
+    {
+        return market switch
+        {
+            "sh" => code.StartsWith('6'),
+            "sz" => code.StartsWith('0') || code.StartsWith('3'),
+            "cyb" => code.StartsWith('3'),
+            "kcb" => code.StartsWith("688", StringComparison.Ordinal),
+            _ => true
+        };
+    }
+
+    /// <summary>
+    /// 将常见带交易所前后缀的代码规范化为六位数字；无效代码返回空字符串。
     /// </summary>
     private static string NormalizeCode(string code)
     {
-        var digits = new string(code.Where(char.IsDigit).ToArray());
-        return digits.Length >= 6 ? digits.Substring(0, 6) : digits;
+        var value = code.Trim().ToUpperInvariant();
+        if (value.StartsWith("SH", StringComparison.Ordinal) ||
+            value.StartsWith("SZ", StringComparison.Ordinal))
+        {
+            value = value[2..].TrimStart('.');
+        }
+
+        foreach (var suffix in new[] { ".XSHG", ".XSHE", ".SH", ".SZ", ".SS" })
+        {
+            if (value.EndsWith(suffix, StringComparison.Ordinal))
+            {
+                value = value[..^suffix.Length];
+                break;
+            }
+        }
+
+        return value.Length == 6 && value.All(char.IsDigit) ? value : string.Empty;
+    }
+
+    /// <summary>
+    /// 创建带接口地址的 JSON 契约异常。
+    /// </summary>
+    private static InvalidDataException CreateJsonError(
+        Uri apiUri,
+        string detail,
+        Exception? innerException = null)
+    {
+        return new InvalidDataException(
+            $"AI 选股接口 {apiUri} 返回的 JSON 无效：{detail}",
+            innerException);
     }
 }

@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 namespace StockAutoTrader.Core.Entities;
 
 /// <summary>
-/// 模拟账户资金
+/// 账户资金快照；生产环境由真实交易执行器返回。
 /// </summary>
 public partial class Account : ObservableObject
 {
@@ -11,7 +11,7 @@ public partial class Account : ObservableObject
     private int _id;
 
     [ObservableProperty]
-    private string _accountName = "模拟账户";
+    private string _accountName = "未连接账户";
 
     [ObservableProperty]
     private decimal _initialCapital;

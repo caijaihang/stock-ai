@@ -25,6 +25,11 @@ jobs:
         with:
           dotnet-version: '6.0.x'
 
+      - name: Build native Windows 7 x64 launcher (/MT)
+        run: |
+          cmake -S src/StockAutoTrader.Launcher -B build/launcher -A x64
+          cmake --build build/launcher --config Release --target StockAutoTrader.Launcher
+
       - name: Restore NuGet packages
         run: dotnet restore src/StockAutoTrader.App/StockAutoTrader.App.csproj
 
@@ -45,6 +50,18 @@ jobs:
           -p:EnableCompressionInSingleFile=true
           -o ./dist/StockAutoTrader-windows-x64
 
+      - name: Add native launcher to release folder
+        run: |
+          $launcher = Join-Path "build/launcher/bin" "StockAutoTrader.Launcher.exe"
+          $releaseDirectory = "dist/StockAutoTrader-windows-x64"
+          if (-not (Test-Path $launcher)) {
+            throw "Native launcher was not built: $launcher"
+          }
+          Copy-Item -Path $launcher -Destination (Join-Path $releaseDirectory "StockAutoTrader.Launcher.exe") -Force
+          if (-not (Test-Path (Join-Path $releaseDirectory "StockAutoTrader.App.exe"))) {
+            throw "Published application executable is missing"
+          }
+
       - name: Create release artifact (zip)
         run: |
           Compress-Archive -Path "./dist/StockAutoTrader-windows-x64/*" -DestinationPath "StockAutoTrader-windows-x64.zip" -Force
@@ -54,7 +71,7 @@ jobs:
       - name: Generate version
         id: gen-version
         run: |
-          $version = "v" + (Get-Date -Format "yyyy.MM.dd.HHmm")
+          $version = "v" + (Get-Date -Format "yyyy.MM.dd.HHmmss")
           Write-Output "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Version: $version"
 
@@ -73,10 +90,11 @@ jobs:
 
             - 版本：${{ steps.gen-version.outputs.version }}
             - 平台：Windows x64（便携版，数据全部存到解压目录）
-            - 格式：单文件 self-contained exe
-            - 行情：支持通达信 .day 文件 / CSV 导出、同花顺 CSV 导出
-            - 交易：支持 Simulated（模拟撮合）/ Real（文件桥接真实交易）
+            - 格式：单文件 self-contained 应用 + 原生 x64 启动器（/MT 静态链接）
+            - 内存：启动器通过 Job Object 将应用进程私有提交限制为 2 GiB；GC 堆上限为 1 GiB
+            - 行情：通达信 TdxQuant 官方批量实时快照与真实历史 K 线
+            - 交易：通达信 TdxQuant 本机账号、真实持仓/委托/成交查询及逐笔人工确认下单
             - 构建提交：${{ github.sha }}
             - 构建时间：${{ github.event.head_commit.timestamp }}
 
-            解压后直接运行 `StockAutoTrader.App.exe`。
+            解压后请运行 `StockAutoTrader.Launcher.exe`；直接运行 App 不会获得启动器的 2 GiB Job Object 限制。

@@ -1,121 +1,78 @@
+using System.Diagnostics;
 using System.Windows;
 using StockAutoTrader.Infrastructure.Services;
 
 namespace StockAutoTrader.App.Windows;
 
-/// <summary>
-/// 通达信 OAuth 授权弹窗 code-behind
-/// </summary>
+/// <summary>通达信 TQ 本机连接和资金账号测试窗口，不包含 OAuth 回调。</summary>
 public partial class TdxOAuthWindow : Window
 {
-    private readonly TdxOAuthService _authService;
+    private readonly TdxOAuthService _connectionService;
 
-    /// <summary>授权成功后 Result=true</summary>
+    /// <summary>保留旧属性名：true 表示本次真实连接测试成功。</summary>
     public bool Authorized { get; private set; }
 
-    public string AuthUrl { get; }
-
-    public TdxOAuthWindow(TdxOAuthService authService)
+    /// <summary>创建窗口并载入已保存的非密钥连接配置。</summary>
+    public TdxOAuthWindow(TdxOAuthService connectionService)
     {
-        _authService = authService;
-        AuthUrl = _authService.BuildAuthorizeUrl();
+        _connectionService = connectionService ?? throw new ArgumentNullException(nameof(connectionService));
         InitializeComponent();
-        DataContext = this;
+        UrlTextBox.Text = _connectionService.BaseUrl;
+        AccountTextBox.Text = _connectionService.Account;
+        AccountTypeComboBox.Text = _connectionService.AccountType;
+        StatusText.Text = _connectionService.IsAuthorized
+            ? "上次连接测试成功；如需确认当前状态，请重新测试。"
+            : "尚未完成真实连接测试";
     }
 
-    private void CopyUrlBtn_Click(object sender, RoutedEventArgs e)
-    {
-        Clipboard.SetText(AuthUrl);
-        StatusText.Text = "✅ 授权链接已复制到剪贴板";
-    }
-
-    private void OpenBrowserBtn_Click(object sender, RoutedEventArgs e)
+    /// <summary>在默认浏览器打开官方 TQ 文档。</summary>
+    private void OpenDocsBtn_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            Process.Start(new ProcessStartInfo
             {
-                FileName = AuthUrl,
+                FileName = TdxOAuthService.DocumentationUrl,
                 UseShellExecute = true
             });
-            StatusText.Text = "🌐 浏览器已打开，请在页面上点击「授权」";
         }
-        catch (System.Exception ex)
+        catch (Exception ex)
         {
-            StatusText.Text = $"❌ 无法打开浏览器：{ex.Message}";
+            StatusText.Text = $"无法打开官方文档：{ex.Message}";
         }
     }
 
-    private async void WaitCallbackBtn_Click(object sender, RoutedEventArgs e)
+    /// <summary>真实调用 stock_account，成功后由调用方按现有流程保存设置。</summary>
+    private async void TestButton_Click(object sender, RoutedEventArgs e)
     {
-        WaitBtn.IsEnabled = false;
-        StatusText.Text = "⏳ 等待授权回调中...（请先在浏览器完成授权）";
-
+        TestButton.IsEnabled = false;
+        Authorized = false;
+        StatusText.Text = "正在连接本机 TdxQuant 并验证资金账号...";
         try
         {
-            var code = await _authService.WaitForCallbackAsync(120);
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                StatusText.Text = "❌ 等待超时或端口被占用，请使用手动输入";
-                return;
-            }
-
-            StatusText.Text = "🔄 正在交换 Access Token...";
-            var ok = await _authService.ExchangeCodeForTokenAsync(code);
-
-            if (ok)
-            {
-                Authorized = true;
-                StatusText.Text = "✅ 授权成功！";
-                MessageBox.Show("通达信授权成功，现在可以使用「内存直读」行情源了。", "授权成功");
-                DialogResult = true;
-                Close();
-            }
-            else
-            {
-                StatusText.Text = "❌ 授权失败，请重试或使用手动输入";
-            }
+            var result = await _connectionService.TestConnectionAsync(
+                UrlTextBox.Text,
+                AccountTextBox.Text,
+                AccountTypeComboBox.Text);
+            Authorized = true;
+            StatusText.Text = $"连接成功，account_id={result.AccountId}；测试时间 {result.TestedAt:yyyy-MM-dd HH:mm:ss}。"
+                + "关闭窗口后设置将按主界面流程保存。";
         }
-        catch (System.Exception ex)
+        catch (OperationCanceledException)
         {
-            StatusText.Text = $"❌ 异常：{ex.Message}";
+            StatusText.Text = "连接测试已取消";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = $"连接失败：{ex.Message}";
         }
         finally
         {
-            WaitBtn.IsEnabled = true;
+            TestButton.IsEnabled = true;
         }
     }
 
-    private void ManualCodeBtn_Click(object sender, RoutedEventArgs e)
-    {
-        ManualCodeBox.Visibility = Visibility.Visible;
-        ConfirmManualBtn.Visibility = Visibility.Visible;
-    }
-
-    private async void ConfirmManualBtn_Click(object sender, RoutedEventArgs e)
-    {
-        var code = ManualCodeBox.Text?.Trim() ?? "";
-        if (string.IsNullOrWhiteSpace(code))
-        {
-            MessageBox.Show("请输入授权码");
-            return;
-        }
-
-        StatusText.Text = "🔄 正在交换 Access Token...";
-        var ok = await _authService.ManualAuthorizeAsync(code);
-        if (ok)
-        {
-            Authorized = true;
-            MessageBox.Show("✅ 授权成功！", "成功");
-            DialogResult = true;
-            Close();
-        }
-        else
-        {
-            StatusText.Text = "❌ 授权码无效";
-        }
-    }
-
+    /// <summary>关闭窗口并返回本次测试是否成功。</summary>
     private void CloseBtn_Click(object sender, RoutedEventArgs e)
     {
         DialogResult = Authorized;

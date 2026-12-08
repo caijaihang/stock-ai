@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using StockAutoTrader.Core.Entities;
 using StockAutoTrader.Core.Interfaces;
 using StockAutoTrader.Infrastructure.Data;
 using StockAutoTrader.Infrastructure.Logging;
@@ -17,7 +18,8 @@ public static class TradeExecutorFactory
         ServiceSettings settings,
         IDbContextFactory<TradingDbContext> contextFactory,
         ILoggerService logger,
-        INotificationService notificationService)
+        INotificationService notificationService,
+        Func<Order, CancellationToken, Task<bool>>? tdxOrderConfirmation = null)
     {
         var orderManager = new EfOrderManager(contextFactory);
         var positionManager = new EfPositionManager(contextFactory);
@@ -36,15 +38,17 @@ public static class TradeExecutorFactory
                 settings.ResolveFilledOrdersDirectory(),
                 settings.CommissionRate),
 
-            _ => new SimulatedTradeExecutor(
+            "tdxquant" => new TdxQuantTradeExecutor(
+                settings,
                 orderManager,
-                positionManager,
-                accountManager,
                 contextFactory,
                 logger,
                 notificationService,
-                settings.CommissionRate,
-                settings.Slippage)
+                tdxOrderConfirmation),
+
+            "simulated" => throw new InvalidOperationException("生产运行已禁用模拟交易，请改用 TdxQuant"),
+
+            _ => throw new InvalidOperationException($"未知交易执行器：{settings.TradeExecutor}")
         };
     }
 }

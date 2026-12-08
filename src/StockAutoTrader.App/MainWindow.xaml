@@ -31,7 +31,8 @@
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="StockAutoTrader" FontSize="20" FontWeight="Bold" Foreground="White"/>
-                    <TextBlock Text="股票自动监控与模拟交易" FontSize="13" Foreground="#FFAAAAAA" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
+                    <TextBlock Text="真实行情 · TdxQuant 交易" FontSize="13" Foreground="#FFAAAAAA" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
+                    <TextBlock Text="{Binding MemoryStatusText}" FontSize="11" Foreground="#FFAAAAAA" Margin="18,0,0,0" VerticalAlignment="Bottom"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <TextBlock Text="{Binding StatusText}" Foreground="White" FontSize="13" Margin="0,0,15,0" VerticalAlignment="Center"/>
@@ -126,10 +127,14 @@
                             <Button Content="删除" Command="{Binding DeleteStockCommand}" Width="70" Height="26" Margin="3" Background="#FF757575" Foreground="White" BorderThickness="0"/>
                             <Button Content="启停" Command="{Binding ToggleStockCommand}" Width="70" Height="26" Margin="3"/>
                             <Button Content="导入自选股" Command="{Binding ImportWatchlistCommand}" Width="90" Height="26" Margin="3" Background="#FF9C27B0" Foreground="White" BorderThickness="0"/>
-                            <Button Content="分组" Command="{Binding GroupStocksCommand}" Width="70" Height="26" Margin="3"/>
+                            <TextBlock Text="分组筛选:" VerticalAlignment="Center" Margin="8,0,3,0"/>
+                            <ComboBox Width="100" Height="26" Margin="3" ItemsSource="{Binding StockGroups}"
+                                      SelectedItem="{Binding SelectedStockGroup}" DisplayMemberPath="Name"/>
+                            <Button Content="加入分组" Command="{Binding GroupStocksCommand}" Width="80" Height="26" Margin="3"/>
+                            <Button Content="移出分组" Command="{Binding UngroupStocksCommand}" Width="80" Height="26" Margin="3"/>
                         </WrapPanel>
                     </Border>
-                    <DataGrid Grid.Row="1" x:Name="StockDataGrid" ItemsSource="{Binding Stocks}" SelectedItem="{Binding SelectedStock}"
+                    <DataGrid Grid.Row="1" x:Name="StockDataGrid" ItemsSource="{Binding StocksView}" SelectedItem="{Binding SelectedStock}"
                               AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="Horizontal"
                               RowHeaderWidth="0" AlternatingRowBackground="#FFF9F9F9"
                               MouseDoubleClick="StockDataGrid_MouseDoubleClick">
@@ -219,13 +224,13 @@
                         <Border Grid.Column="1" BorderBrush="#E0E0E0" BorderThickness="0,1,1,0" Padding="4">
                             <DockPanel>
                                 <TextBlock DockPanel.Dock="Top" Text="盈亏对比" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
-                                <vc:CartesianChart Series="{Binding ProfitLossColumnSeries}" LegendPosition="Hidden" Height="190"/>
+                                <vc:CartesianChart Series="{Binding ProfitLossColumnSeries}" XAxes="{Binding ProfitLossXAxes}" LegendPosition="Hidden" Height="190"/>
                             </DockPanel>
                         </Border>
                         <Border Grid.Column="2" BorderBrush="#E0E0E0" BorderThickness="0,1,0,0" Padding="4">
                             <DockPanel>
-                                <TextBlock DockPanel.Dock="Top" Text="选中持仓价格走势" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
-                                <vc:CartesianChart Series="{Binding PriceChartSeries}" LegendPosition="Hidden" Height="190"/>
+                                <TextBlock DockPanel.Dock="Top" Text="{Binding PriceChartStatus}" FontSize="11" Foreground="#666" Margin="0,0,0,4"/>
+                                <vc:CartesianChart Series="{Binding PriceChartSeries}" XAxes="{Binding PriceChartXAxes}" LegendPosition="Hidden" Height="190"/>
                             </DockPanel>
                         </Border>
                     </Grid>
@@ -329,9 +334,8 @@
                             <StackPanel Margin="0,0,20,10">
                                 <TextBlock Text="行情源" Margin="0,0,0,3"/>
                                 <ComboBox Height="28" SelectedItem="{Binding SettingsMarketProvider}">
-                                    <ComboBoxItem Content="Simulated"/>
+                                    <ComboBoxItem Content="TdxQuant"/>
                                     <ComboBoxItem Content="TongDaXin"/>
-                                    <ComboBoxItem Content="TongDaXinMemory"/>
                                     <ComboBoxItem Content="TongHuaShun"/>
                                     <ComboBoxItem Content="WebSocket"/>
                                 </ComboBox>
@@ -339,7 +343,7 @@
                             <StackPanel Margin="0,0,20,10">
                                 <TextBlock Text="交易执行器" Margin="0,0,0,3"/>
                                 <ComboBox Height="28" SelectedItem="{Binding SettingsTradeExecutor}">
-                                    <ComboBoxItem Content="Simulated"/>
+                                    <ComboBoxItem Content="TdxQuant"/>
                                     <ComboBoxItem Content="Real"/>
                                 </ComboBox>
                             </StackPanel>
@@ -361,7 +365,7 @@
                         <UniformGrid Columns="3" Margin="0,0,0,20">
                             <CheckBox Content="声音通知" IsChecked="{Binding SettingsSoundNotification}" Margin="0,5"/>
                             <CheckBox Content="弹窗通知" IsChecked="{Binding SettingsPopupNotification}" Margin="0,5"/>
-                            <CheckBox Content="系统Toast" IsChecked="{Binding SettingsSystemToastNotification}" Margin="0,5"/>
+                            <CheckBox Content="系统气泡通知（Win7 可用）" IsChecked="{Binding SettingsSystemToastNotification}" Margin="0,5"/>
                         </UniformGrid>
 
                         <TextBlock Text="Webhook 通知（飞书/钉钉）" FontSize="14" FontWeight="Bold" Margin="0,0,0,10"/>
@@ -393,9 +397,9 @@
                         </UniformGrid>
 
                         <StackPanel Orientation="Horizontal" Margin="0,0,0,20">
-                            <Button Content="🔐 通达信授权" Command="{Binding ShowTdxAuthCommand}" Width="140" Height="30" Margin="0,0,10,0" Background="#FF9C27B0" Foreground="White" BorderThickness="0"/>
+                            <Button Content="通达信 TQ 连接" Command="{Binding ShowTdxAuthCommand}" Width="140" Height="30" Margin="0,0,10,0" Background="#FF9C27B0" Foreground="White" BorderThickness="0"/>
                             <TextBlock Text="{Binding TdxAuthStatusText}" VerticalAlignment="Center" Foreground="#666"/>
-                            <Button Content="撤销授权" Command="{Binding RevokeTdxAuthCommand}" Width="90" Height="30" Margin="10,0,0,0"/>
+                            <Button Content="清除连接状态" Command="{Binding RevokeTdxAuthCommand}" Width="100" Height="30" Margin="10,0,0,0"/>
                         </StackPanel>
 
                         <TextBlock Text="AI 选股" FontSize="14" FontWeight="Bold" Margin="0,0,0,10"/>
@@ -425,8 +429,8 @@
                         <StackPanel Orientation="Horizontal">
                             <Button Content="保存设置" Command="{Binding SaveSettingsCommand}" Width="120" Height="32" Margin="5" Background="#FF4CAF50" Foreground="White" BorderThickness="0"/>
                             <Button Content="恢复默认" Command="{Binding ResetSettingsCommand}" Width="120" Height="32" Margin="5"/>
-                            <Button Content="导出配置" Command="{Binding ExportConfigCommand}" Width="120" Height="32" Margin="5"/>
-                            <Button Content="导入配置" Command="{Binding ImportConfigCommand}" Width="120" Height="32" Margin="5"/>
+                            <Button Content="完整备份" Command="{Binding ExportConfigCommand}" Width="120" Height="32" Margin="5"/>
+                            <Button Content="恢复备份" Command="{Binding ImportConfigCommand}" Width="120" Height="32" Margin="5"/>
                         </StackPanel>
                     </StackPanel>
                 </ScrollViewer>
@@ -448,7 +452,7 @@
                                     <ComboBoxItem Content="公式"/>
                                 </ComboBox>
                             </StackPanel>
-                            <TextBlock Text="输入选股条件（自然语言或公式，如：市盈率小于20且净利润增长大于30%）" Margin="0,0,0,5"/>
+                            <TextBlock Text="自然语言使用已配置的真实 AI API；公式模式对监控列表读取 TQ 真实日线，不使用示例股票池。" Margin="0,0,0,5"/>
                             <TextBox Text="{Binding AiCondition}" Height="60" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8"/>
                             <StackPanel Orientation="Horizontal">
                                 <TextBlock Text="市场:" VerticalAlignment="Center" Margin="0,0,8,0"/>
@@ -463,6 +467,8 @@
                                 <TextBox Text="{Binding AiMaxCount}" Width="60" Height="28"/>
                                 <Button Content="开始选股" Command="{Binding RunAiSelectionCommand}" Width="100" Height="28" Margin="15,0,0,0" Background="#FF4CAF50" Foreground="White" BorderThickness="0"/>
                                 <Button Content="添加全部到监控" Command="{Binding AddAiResultsToWatchCommand}" Width="120" Height="28" Margin="8,0,0,0"/>
+                                <Button Content="计算真实情绪" Command="{Binding CalculateSentimentCommand}" Width="110" Height="28" Margin="8,0,0,0"/>
+                                <TextBlock Text="{Binding SentimentText}" VerticalAlignment="Center" Margin="12,0,0,0" Foreground="#555"/>
                             </StackPanel>
                         </StackPanel>
                     </Border>

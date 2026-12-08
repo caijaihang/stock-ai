@@ -49,7 +49,7 @@ public interface ITradeExecutor
     Task<IReadOnlyList<Order>> QueryOrdersAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// 查询成交（持久化）
+    /// 查询执行器的真实成交记录
     /// </summary>
     Task<IReadOnlyList<Trade>> QueryTradesAsync(CancellationToken cancellationToken = default);
 }

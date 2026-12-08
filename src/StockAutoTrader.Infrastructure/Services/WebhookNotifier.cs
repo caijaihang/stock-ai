@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using StockAutoTrader.Core.Interfaces;
 using StockAutoTrader.Infrastructure.Services;
 
 namespace StockAutoTrader.Infrastructure.Services;
@@ -9,14 +10,16 @@ namespace StockAutoTrader.Infrastructure.Services;
 /// Webhook 通知服务
 /// 支持飞书、钉钉、通用 Webhook 三种格式，用于将交易事件推送到外部 IM
 /// </summary>
-public class WebhookNotifier
+public class WebhookNotifier : IDisposable
 {
     private readonly ServiceSettings _settings;
+    private readonly ILoggerService _logger;
     private readonly HttpClient _httpClient;
 
-    public WebhookNotifier(ServiceSettings settings)
+    public WebhookNotifier(ServiceSettings settings, ILoggerService logger)
     {
         _settings = settings;
+        _logger = logger;
         _httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
     }
 
@@ -40,13 +43,18 @@ public class WebhookNotifier
 
             var json = JsonSerializer.Serialize(payload);
             var httpContent = new StringContent(json, Encoding.UTF8, "application/json");
-            await _httpClient.PostAsync(_settings.WebhookUrl, httpContent);
+            using var response = await _httpClient.PostAsync(_settings.WebhookUrl, httpContent);
+            response.EnsureSuccessStatusCode();
         }
-        catch
+        catch (Exception ex)
         {
-            // Webhook 推送失败不影响主流程，静默忽略
+            // 辅助推送失败不中断交易，但必须留下可诊断日志，不记录 URL 或消息内容。
+            _logger.Error("Webhook 推送失败", ex, "Notification");
         }
     }
+
+    /// <summary>释放长期持有的 HTTP 连接资源。</summary>
+    public void Dispose() => _httpClient.Dispose();
 
     /// <summary>
     /// 构建飞书机器人消息体（text 类型）

@@ -60,7 +60,7 @@ public partial class StockConfig : ObservableObject
     private bool _allowPartialSell = true;
 
     [ObservableProperty]
-    private OrderType _orderType = OrderType.SimulatedImmediate;
+    private OrderType _orderType = OrderType.Market;
 
     [ObservableProperty]
     private StockStatus _status = StockStatus.Running;

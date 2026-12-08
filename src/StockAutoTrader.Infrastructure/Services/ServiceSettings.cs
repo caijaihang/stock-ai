@@ -6,14 +6,14 @@ namespace StockAutoTrader.Infrastructure.Services;
 public class ServiceSettings
 {
     /// <summary>
-    /// 行情源类型：Simulated / TongDaXin / TongHuaShun
+    /// 行情源类型：TdxQuant（默认）/ TongDaXin / TongHuaShun / WebSocket
     /// </summary>
-    public string MarketDataProvider { get; set; } = "Simulated";
+    public string MarketDataProvider { get; set; } = "TdxQuant";
 
     /// <summary>
-    /// 交易执行器类型：Simulated
+    /// 交易执行器类型：TdxQuant（默认）/ Real（文件桥）
     /// </summary>
-    public string TradeExecutor { get; set; } = "Simulated";
+    public string TradeExecutor { get; set; } = "TdxQuant";
 
     /// <summary>
     /// 行情刷新频率（毫秒）
@@ -100,19 +100,37 @@ public class ServiceSettings
     /// </summary>
     public string TdxInstallDirectory { get; set; } = @"";
 
-    /// <summary>
-    /// 通达信授权状态：unauthorized / authorized
-    /// </summary>
+    /// <summary>TdxQuant 本机 HTTP 地址，仅允许 localhost 或回环 IP。</summary>
+    public string TdxQuantUrl { get; set; } = "http://127.0.0.1:17709/";
+
+    /// <summary>TdxQuant 单次 HTTP 请求超时（毫秒）。</summary>
+    public int TdxQuantTimeoutMs { get; set; } = 10000;
+
+    /// <summary>通达信资金账号；默认留空，需在官方 TQ 中已登录。</summary>
+    public string TdxQuantAccount { get; set; } = "";
+
+    /// <summary>TdxQuant 账户类型，证券账号使用 STOCK。</summary>
+    public string TdxQuantAccountType { get; set; } = "STOCK";
+
+    /// <summary>最近一次连接测试返回的 account_id，仅用于显示状态，不代替运行时解析。</summary>
+    public int TdxQuantAccountId { get; set; }
+
+    /// <summary>真实发单前是否必须经过 UI 手动确认，默认开启并失败关闭。</summary>
+    public bool TdxQuantRequireManualConfirmation { get; set; } = true;
+
+    /// <summary>order_stock 的 notify 参数，默认关闭。</summary>
+    public bool TdxQuantOrderNotify { get; set; }
+
+    /// <summary>最近一次真实连接测试成功时间。</summary>
+    public DateTime? TdxLastConnectionAt { get; set; }
+
+    /// <summary>通达信连接状态：unauthorized / connected。</summary>
     public string TdxAuthState { get; set; } = "unauthorized";
 
-    /// <summary>
-    /// 通达信 Access Token（授权后获取）
-    /// </summary>
+    /// <summary>旧版 OAuth 兼容字段；TdxQuant 不使用访问令牌。</summary>
     public string TdxAccessToken { get; set; } = "";
 
-    /// <summary>
-    /// 通达信授权过期时间戳
-    /// </summary>
+    /// <summary>旧版 OAuth 兼容字段；TdxQuant 没有令牌过期时间。</summary>
     public DateTime TdxAuthExpiresAt { get; set; }
 
     /// <summary>

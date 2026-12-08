@@ -107,6 +107,10 @@ public class TradingService : ITradingService
             {
                 await _monitorTask.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
             }
+            catch (OperationCanceledException)
+            {
+                // 停止服务时监控任务被取消属于正常流程。
+            }
             catch (TimeoutException)
             {
                 _logger.Warning("监控任务停止超时", "TradingService");
@@ -171,13 +175,32 @@ public class TradingService : ITradingService
     public async Task LiquidateAllAsync(CancellationToken cancellationToken = default)
     {
         await PauseAllAsync(cancellationToken);
-        var positions = await _positionManager.GetAllPositionsAsync(cancellationToken);
+        var positions = await _tradeExecutor.QueryPositionsAsync(cancellationToken);
+        var submitted = 0;
         foreach (var position in positions.Where(p => p.AvailableQuantity > 0))
         {
-            await _tradeExecutor.SellAsync(position.StockCode, position.StockName, position.AvailableQuantity, position.CurrentPrice, OrderType.SimulatedImmediate, cancellationToken);
+            var price = position.CurrentPrice;
+            if (price <= 0)
+            {
+                var snapshot = await _marketDataProvider.GetSnapshotAsync(position.StockCode, cancellationToken);
+                price = snapshot?.CurrentPrice ?? 0m;
+            }
+            var order = await _tradeExecutor.SellAsync(
+                position.StockCode,
+                position.StockName,
+                position.AvailableQuantity,
+                price,
+                OrderType.Market,
+                cancellationToken);
+            if (order.Status == OrderStatus.Rejected)
+            {
+                _logger.Warning($"清仓卖出委托未受理：{order.Remark}", "Order", position.StockCode);
+                continue;
+            }
+            submitted++;
         }
-        _logger.Info("一键清仓完成", "TradingService");
-        _notificationService.Notify("StockAutoTrader", "一键清仓完成");
+        _logger.Info($"已提交 {submitted} 只持仓的卖出委托，成交状态以真实回报为准", "TradingService");
+        _notificationService.Notify("清仓委托已提交", $"共提交 {submitted} 只持仓；请勿把受理当作成交");
     }
 
     public Task<Order> PlaceManualOrderAsync(string stockCode, OrderSide side, int quantity, decimal price, OrderType orderType, CancellationToken cancellationToken = default)
@@ -187,10 +210,17 @@ public class TradingService : ITradingService
             : _tradeExecutor.SellAsync(stockCode, stockCode, quantity, price, orderType, cancellationToken);
     }
 
-    public Task<Account> GetAccountAsync(CancellationToken cancellationToken = default) => _accountManager.GetAccountAsync(cancellationToken);
-    public Task<IReadOnlyList<Position>> GetPositionsAsync(CancellationToken cancellationToken = default) => _positionManager.GetAllPositionsAsync(cancellationToken);
-    public Task<IReadOnlyList<Order>> GetOrdersAsync(CancellationToken cancellationToken = default) => _orderManager.GetAllOrdersAsync(cancellationToken);
-    public Task<IReadOnlyList<Trade>> GetTradesAsync(CancellationToken cancellationToken = default) => _tradeQueryService.GetTradesAsync(cancellationToken);
+    public Task<Account> GetAccountAsync(CancellationToken cancellationToken = default)
+        => _tradeExecutor.QueryAccountAsync(cancellationToken);
+
+    public Task<IReadOnlyList<Position>> GetPositionsAsync(CancellationToken cancellationToken = default)
+        => _tradeExecutor.QueryPositionsAsync(cancellationToken);
+
+    public Task<IReadOnlyList<Order>> GetOrdersAsync(CancellationToken cancellationToken = default)
+        => _tradeExecutor.QueryOrdersAsync(cancellationToken);
+
+    public Task<IReadOnlyList<Trade>> GetTradesAsync(CancellationToken cancellationToken = default)
+        => _tradeExecutor.QueryTradesAsync(cancellationToken);
 
     public Task<IReadOnlyList<TradingLog>> GetLogsAsync(string? level = null, string? category = null, string? stockCode = null, CancellationToken cancellationToken = default)
         => _tradeQueryService.GetLogsAsync(level, category, stockCode, cancellationToken);
@@ -276,7 +306,10 @@ public class TradingService : ITradingService
         }
 
         var priceMap = snapshots.ToDictionary(s => s.StockCode, s => s.CurrentPrice);
-        await _positionManager.UpdatePricesAsync(priceMap, cancellationToken);
+        if (_tradeExecutor is not TdxQuantTradeExecutor)
+        {
+            await _positionManager.UpdatePricesAsync(priceMap, cancellationToken);
+        }
 
         // 并发评估所有股票（50+ 只也能快速处理）
         await Parallel.ForEachAsync(snapshots, new ParallelOptions
@@ -285,7 +318,10 @@ public class TradingService : ITradingService
             CancellationToken = cancellationToken
         }, async (snapshot, ct) => await EvaluateAndTradeAsync(snapshot, ct));
 
-        await UpdateAccountMarketValueAsync(cancellationToken);
+        if (_tradeExecutor is not TdxQuantTradeExecutor)
+        {
+            await UpdateAccountMarketValueAsync(cancellationToken);
+        }
     }
 
     private async void OnMarketDataReceived(object? sender, MarketDataSnapshot snapshot)
@@ -307,9 +343,8 @@ public class TradingService : ITradingService
         var config = await _stockRepository.GetConfigAsync(snapshot.StockCode, cancellationToken);
         if (config == null || config.Status != StockStatus.Running) return;
 
-        var position = await _positionManager.GetPositionAsync(snapshot.StockCode, cancellationToken);
-        var todayBuyCount = await _orderManager.GetTodayBuyCountAsync(snapshot.StockCode, cancellationToken);
-        var todaySellCount = await _orderManager.GetTodaySellCountAsync(snapshot.StockCode, cancellationToken);
+        var position = await GetStrategyPositionAsync(snapshot.StockCode, cancellationToken);
+        var (todayBuyCount, todaySellCount) = await GetTodayOrderCountsAsync(snapshot.StockCode, cancellationToken);
 
         var signal = _strategyEngine.Evaluate(snapshot, config, position, todayBuyCount, todaySellCount);
         _logger.Strategy(snapshot.StockCode, signal.Reason);
@@ -323,8 +358,7 @@ public class TradingService : ITradingService
         await _tradeLock.WaitAsync(cancellationToken);
         try
         {
-            var latestBuyCount = await _orderManager.GetTodayBuyCountAsync(snapshot.StockCode, cancellationToken);
-            var latestSellCount = await _orderManager.GetTodaySellCountAsync(snapshot.StockCode, cancellationToken);
+            var (latestBuyCount, latestSellCount) = await GetTodayOrderCountsAsync(snapshot.StockCode, cancellationToken);
             if (signal.SignalType == TradeSignalType.Buy && latestBuyCount >= config.MaxBuyTimesPerDay) return;
             if (signal.SignalType == TradeSignalType.Sell && latestSellCount >= config.MaxSellTimesPerDay) return;
 
@@ -332,16 +366,69 @@ public class TradingService : ITradingService
             if (signal.SignalType == TradeSignalType.Buy)
             {
                 order = await _tradeExecutor.BuyAsync(signal.StockCode, signal.StockName, signal.SuggestedQuantity, signal.CurrentPrice, signal.OrderType, cancellationToken);
-                await _stockRepository.UpdateStatusAsync(signal.StockCode, config.Status, lastBuyTriggerTime: DateTime.Now, cancellationToken: cancellationToken);
             }
             else
             {
                 order = await _tradeExecutor.SellAsync(signal.StockCode, signal.StockName, signal.SuggestedQuantity, signal.CurrentPrice, signal.OrderType, cancellationToken);
-                await _stockRepository.UpdateStatusAsync(signal.StockCode, config.Status, lastSellTriggerTime: DateTime.Now, cancellationToken: cancellationToken);
             }
-            _logger.Order(snapshot.StockCode, $"{(signal.SignalType == TradeSignalType.Buy ? "买入" : "卖出")}下单：{order.OrderId}，状态 {order.Status}");
+            if (order.Status == OrderStatus.Rejected)
+            {
+                _logger.Warning($"委托未被执行器受理：{order.Remark}", "Order", order.StockCode);
+                return;
+            }
+            _logger.Order(snapshot.StockCode, $"{(signal.SignalType == TradeSignalType.Buy ? "买入" : "卖出")}委托已提交：{order.OrderId}，状态 {order.Status}");
+            var acceptedAt = DateTime.Now;
+            if (signal.SignalType == TradeSignalType.Buy)
+            {
+                await _stockRepository.UpdateStatusAsync(
+                    snapshot.StockCode, config.Status, lastBuyTriggerTime: acceptedAt,
+                    cancellationToken: cancellationToken);
+            }
+            else
+            {
+                await _stockRepository.UpdateStatusAsync(
+                    snapshot.StockCode, config.Status, lastSellTriggerTime: acceptedAt,
+                    cancellationToken: cancellationToken);
+            }
         }
         finally { _tradeLock.Release(); }
+    }
+
+    /// <summary>读取策略持仓；真实执行器必须直接使用券商持仓，不能使用本地模拟表。</summary>
+    private async Task<Position?> GetStrategyPositionAsync(
+        string stockCode, CancellationToken cancellationToken)
+    {
+        if (_tradeExecutor.IsSimulated)
+        {
+            return await _positionManager.GetPositionAsync(stockCode, cancellationToken);
+        }
+        var positions = await _tradeExecutor.QueryPositionsAsync(cancellationToken);
+        var normalizedCode = TdxQuantSymbol.ToDisplayCode(stockCode);
+        return positions.FirstOrDefault(position => string.Equals(
+            TdxQuantSymbol.ToDisplayCode(position.StockCode), normalizedCode,
+            StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>统计当日已受理买卖委托；拒单、撤单和过期单不占用交易次数。</summary>
+    private async Task<(int BuyCount, int SellCount)> GetTodayOrderCountsAsync(
+        string stockCode, CancellationToken cancellationToken)
+    {
+        if (_tradeExecutor.IsSimulated)
+        {
+            var buyCount = await _orderManager.GetTodayBuyCountAsync(stockCode, cancellationToken);
+            var sellCount = await _orderManager.GetTodaySellCountAsync(stockCode, cancellationToken);
+            return (buyCount, sellCount);
+        }
+        var orders = await _tradeExecutor.QueryOrdersAsync(cancellationToken);
+        var normalizedCode = TdxQuantSymbol.ToDisplayCode(stockCode);
+        var validOrders = orders.Where(order =>
+            !string.IsNullOrWhiteSpace(order.StockCode) &&
+            string.Equals(TdxQuantSymbol.ToDisplayCode(order.StockCode), normalizedCode,
+                StringComparison.OrdinalIgnoreCase) &&
+            order.OrderTime.Date == DateTime.Today &&
+            order.Status is OrderStatus.Submitted or OrderStatus.PartiallyFilled or OrderStatus.Filled);
+        return (validOrders.Count(order => order.Side == OrderSide.Buy),
+            validOrders.Count(order => order.Side == OrderSide.Sell));
     }
 
     /// <summary>

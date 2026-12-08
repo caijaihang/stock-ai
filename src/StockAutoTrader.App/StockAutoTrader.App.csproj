@@ -6,22 +6,32 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- NotifyIcon 提供兼容 Windows 7 的系统气泡，不依赖 Windows.UI.Notifications。 -->
+    <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>10.0</LangVersion>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <StartupObject>StockAutoTrader.App.App</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <!-- Win7 4GB 内存适配：关闭 Server GC（省内存）、启用并发 GC、裁剪未用程序集 -->
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <!-- Win7 4GB 内存适配：使用工作站 GC，并通过并发 GC 减少 UI 停顿。 -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <PublishTrimmed>false</PublishTrimmed>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 
-  <!-- 运行时 GC 配置：硬限制 2GB 堆大小（适配 Win7 2-4GB 物理内存） -->
+  <!-- GC 堆硬上限仅为 1 GiB，不等同进程总内存；另为 WPF、原生库和运行时预留约 1 GiB。 -->
+  <!-- 2 GiB 进程私有提交硬上限由 StockAutoTrader.Launcher.exe 的 Job Object 强制执行。 -->
   <ItemGroup>
-    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="2147483648" />
-    <RuntimeHostConfigurationOption Include="System.GC.HighMemoryPercent" Value="85" />
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="1073741824" />
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
     <RuntimeHostConfigurationOption Include="System.Runtime.Serialization.EnableUnsafeBinaryFormatterSerialization" Value="false" />
+  </ItemGroup>
+
+  <!-- WinForms 仅供通知服务按完整类型名使用，避免隐式 using 与 WPF 类型冲突。 -->
+  <ItemGroup>
+    <Using Remove="System.Drawing" />
+    <Using Remove="System.Windows.Forms" />
   </ItemGroup>
 
   <ItemGroup>

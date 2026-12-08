@@ -14,9 +14,10 @@ public static class TechnicalIndicatorCalculator
     /// <returns>MA 序列，长度与 prices 相同，不足 period 的位置为 null</returns>
     public static List<decimal?> CalcMA(List<decimal> prices, int period)
     {
-        var result = new List<decimal?>(prices.Count);
-        if (period <= 0 || prices.Count == 0) return result;
+        if (prices is null) throw new ArgumentNullException(nameof(prices));
+        ValidatePositive(period, nameof(period));
 
+        var result = new List<decimal?>(prices.Count);
         decimal sum = 0m;
         for (var i = 0; i < prices.Count; i++)
         {
@@ -42,12 +43,17 @@ public static class TechnicalIndicatorCalculator
     public static List<(decimal? Dif, decimal? Dea, decimal? Macd)> CalcMACD(
         List<decimal> prices, int fast = 12, int slow = 26, int signal = 9)
     {
+        if (prices is null) throw new ArgumentNullException(nameof(prices));
+        ValidatePositive(fast, nameof(fast));
+        ValidatePositive(slow, nameof(slow));
+        ValidatePositive(signal, nameof(signal));
+
         var result = new List<(decimal?, decimal?, decimal?)>(prices.Count);
         if (prices.Count == 0) return result;
 
         var emaFast = CalcEMA(prices, fast);
         var emaSlow = CalcEMA(prices, slow);
-        var difList = new List<decimal?>();
+        var difList = new List<decimal?>(prices.Count);
         for (var i = 0; i < prices.Count; i++)
         {
             if (emaFast[i].HasValue && emaSlow[i].HasValue)
@@ -62,9 +68,9 @@ public static class TechnicalIndicatorCalculator
 
         var deaList = new List<decimal?>(prices.Count);
         var validIdx = 0;
-        foreach (var d in difList)
+        foreach (var dif in difList)
         {
-            if (d.HasValue)
+            if (dif.HasValue)
             {
                 deaList.Add(validIdx < deaValid.Count ? deaValid[validIdx] : null);
                 validIdx++;
@@ -105,9 +111,18 @@ public static class TechnicalIndicatorCalculator
         List<decimal> highs, List<decimal> lows, List<decimal> closes,
         int period = 9, int k = 3, int d = 3)
     {
-        var result = new List<(decimal K, decimal D, decimal J)>(closes.Count);
-        if (closes.Count == 0) return result;
+        if (highs is null) throw new ArgumentNullException(nameof(highs));
+        if (lows is null) throw new ArgumentNullException(nameof(lows));
+        if (closes is null) throw new ArgumentNullException(nameof(closes));
+        ValidatePositive(period, nameof(period));
+        ValidatePositive(k, nameof(k));
+        ValidatePositive(d, nameof(d));
+        if (highs.Count != closes.Count)
+            throw new ArgumentException("最高价序列长度必须与收盘价序列一致。", nameof(highs));
+        if (lows.Count != closes.Count)
+            throw new ArgumentException("最低价序列长度必须与收盘价序列一致。", nameof(lows));
 
+        var result = new List<(decimal K, decimal D, decimal J)>(closes.Count);
         decimal prevK = 50m, prevD = 50m;
         for (var i = 0; i < closes.Count; i++)
         {
@@ -133,16 +148,22 @@ public static class TechnicalIndicatorCalculator
     private static List<decimal?> CalcEMA(List<decimal> prices, int period)
     {
         var result = new List<decimal?>(prices.Count);
-        if (prices.Count == 0 || period <= 0) return result;
+        if (prices.Count == 0) return result;
 
         decimal ema = prices[0];
         result.Add(ema);
-        var multiplier = 2m / (period + 1);
+        var multiplier = 2m / ((decimal)period + 1m);
         for (var i = 1; i < prices.Count; i++)
         {
             ema = (prices[i] - ema) * multiplier + ema;
             result.Add(Math.Round(ema, 3));
         }
         return result;
+    }
+
+    private static void ValidatePositive(int value, string parameterName)
+    {
+        if (value <= 0)
+            throw new ArgumentOutOfRangeException(parameterName, value, "参数必须大于 0。");
     }
 }

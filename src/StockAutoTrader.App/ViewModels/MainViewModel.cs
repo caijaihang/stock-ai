@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -32,7 +34,15 @@ public partial class MainViewModel : ObservableObject
     private readonly TradingDiaryService _diaryService;
     private readonly StrategySquareService _strategyService;
     private readonly TdxOAuthService _tdxAuthService;
+    private readonly MarketSentimentService _sentimentService;
+    private readonly MemoryMonitorService _memoryMonitorService;
+    private readonly StockGroupStore _stockGroupStore;
+    private readonly PortableBackupService _portableBackupService;
     private readonly DispatcherTimer _uiTimer;
+    private int _priceChartRequestId;
+    private string _lastPriceChartCode = string.Empty;
+    private DateTime _lastPriceChartLoadedAt = DateTime.MinValue;
+    private DateTime _lastTradesLoadedAt = DateTime.MinValue;
 
     [ObservableProperty] private Account _account = new();
     [ObservableProperty] private string _statusText = "已停止";
@@ -50,7 +60,13 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private ISeries[] _priceChartSeries = Array.Empty<ISeries>();
     [ObservableProperty] private ISeries[] _positionPieSeries = Array.Empty<ISeries>();
     [ObservableProperty] private ISeries[] _profitLossColumnSeries = Array.Empty<ISeries>();
-    [ObservableProperty] private string _tdxAuthStatusText = "未授权";
+    [ObservableProperty] private Axis[] _priceChartXAxes = Array.Empty<Axis>();
+    [ObservableProperty] private Axis[] _profitLossXAxes = Array.Empty<Axis>();
+    [ObservableProperty] private string _priceChartStatus = "请选择持仓";
+    [ObservableProperty] private string _tdxAuthStatusText = "未连接";
+    [ObservableProperty] private string _memoryStatusText = "内存监控待采样";
+    [ObservableProperty] private string _sentimentText = "尚未计算";
+    [ObservableProperty] private ICollectionView? _stocksView;
 
     // AI 选股
     [ObservableProperty] private string _aiCondition = string.Empty;
@@ -62,6 +78,7 @@ public partial class MainViewModel : ObservableObject
 
     // 股票分组
     [ObservableProperty] private ObservableCollection<StockGroup> _stockGroups = new();
+    [ObservableProperty] private StockGroup? _selectedStockGroup;
 
     // 交易日记
     [ObservableProperty] private string _diaryTitle = string.Empty;
@@ -93,8 +110,8 @@ public partial class MainViewModel : ObservableObject
     [ObservableProperty] private string _logFilterLevel = string.Empty;
 
     // 设置
-    [ObservableProperty] private string _settingsMarketProvider = "Simulated";
-    [ObservableProperty] private string _settingsTradeExecutor = "Simulated";
+    [ObservableProperty] private string _settingsMarketProvider = "TdxQuant";
+    [ObservableProperty] private string _settingsTradeExecutor = "TdxQuant";
     [ObservableProperty] private decimal _settingsCommissionRate = 0.0003m;
     [ObservableProperty] private decimal _settingsSlippage;
     [ObservableProperty] private bool _settingsT1Enabled = true;
@@ -113,7 +130,8 @@ public partial class MainViewModel : ObservableObject
 
     public Array MarketTypes => Enum.GetValues(typeof(MarketType));
     public Array BenchmarkTypes => Enum.GetValues(typeof(BenchmarkPriceType));
-    public Array OrderTypes => Enum.GetValues(typeof(OrderType));
+    public Array OrderTypes => Enum.GetValues(typeof(OrderType)).Cast<OrderType>()
+        .Where(type => type != OrderType.SimulatedImmediate).ToArray();
     public Array RefreshIntervals => new[] { 1, 3, 5, 10 };
 
     public MainViewModel()
@@ -127,11 +145,17 @@ public partial class MainViewModel : ObservableObject
         _diaryService = App.ServiceProvider.GetRequiredService<TradingDiaryService>();
         _strategyService = App.ServiceProvider.GetRequiredService<StrategySquareService>();
         _tdxAuthService = App.ServiceProvider.GetRequiredService<TdxOAuthService>();
+        _sentimentService = App.ServiceProvider.GetRequiredService<MarketSentimentService>();
+        _memoryMonitorService = App.ServiceProvider.GetRequiredService<MemoryMonitorService>();
+        _stockGroupStore = App.ServiceProvider.GetRequiredService<StockGroupStore>();
+        _portableBackupService = App.ServiceProvider.GetRequiredService<PortableBackupService>();
 
         LoadSettingsToUi();
         LoadDiary();
         LoadStrategies();
+        LoadStockGroups();
         UpdateTdxAuthStatus();
+        UpdateMemoryStatus();
 
         _uiTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _uiTimer.Tick += async (_, _) => await RefreshUiAsync();
@@ -139,36 +163,58 @@ public partial class MainViewModel : ObservableObject
         _ = LoadDataAsync();
     }
 
-    private void LoadSettingsToUi()
+    private void LoadSettingsToUi(ServiceSettings? source = null)
     {
-        SettingsMarketProvider = _settings.MarketDataProvider;
-        SettingsTradeExecutor = _settings.TradeExecutor;
-        SettingsCommissionRate = _settings.CommissionRate;
-        SettingsSlippage = _settings.Slippage;
-        SettingsT1Enabled = _settings.T1Enabled;
-        SettingsSoundNotification = _settings.SoundNotification;
-        SettingsPopupNotification = _settings.PopupNotification;
-        SettingsSystemToastNotification = _settings.SystemToastNotification;
-        SettingsInitialCapital = _settings.InitialCapital;
-        SettingsTongDaXinExePath = _settings.TongDaXinExePath;
-        SettingsTongHuaShunExePath = _settings.TongHuaShunExePath;
-        SettingsAiStockApiUrl = _settings.AiStockApiUrl;
-        SettingsAiStockApiKey = _settings.AiStockApiKey;
-        SettingsWebSocketServerUrl = _settings.WebSocketServerUrl;
-        SettingsWebSocketApiKey = _settings.WebSocketApiKey;
-        SettingsWebhookUrl = _settings.WebhookUrl;
-        SettingsWebhookType = _settings.WebhookType;
-        RefreshIntervalSeconds = _settings.RefreshIntervalMs / 1000;
+        source ??= _settings;
+        SettingsMarketProvider = source.MarketDataProvider;
+        SettingsTradeExecutor = source.TradeExecutor;
+        SettingsCommissionRate = source.CommissionRate;
+        SettingsSlippage = source.Slippage;
+        SettingsT1Enabled = source.T1Enabled;
+        SettingsSoundNotification = source.SoundNotification;
+        SettingsPopupNotification = source.PopupNotification;
+        SettingsSystemToastNotification = source.SystemToastNotification;
+        SettingsInitialCapital = source.InitialCapital;
+        SettingsTongDaXinExePath = source.TongDaXinExePath;
+        SettingsTongHuaShunExePath = source.TongHuaShunExePath;
+        SettingsAiStockApiUrl = source.AiStockApiUrl;
+        SettingsAiStockApiKey = source.AiStockApiKey;
+        SettingsWebSocketServerUrl = source.WebSocketServerUrl;
+        SettingsWebSocketApiKey = source.WebSocketApiKey;
+        SettingsWebhookUrl = source.WebhookUrl;
+        SettingsWebhookType = source.WebhookType;
+        RefreshIntervalSeconds = source.RefreshIntervalMs / 1000;
     }
 
     [RelayCommand]
     private async Task StartAsync()
     {
-        await _tradingService.StartAsync();
-        IsRunning = _tradingService.IsRunning;
-        StatusText = IsRunning ? "运行中" : "已停止";
-        _uiTimer.Start();
-        _logger.Info("用户点击启动", "UI");
+        if (UsesTdxQuant() && !_tdxAuthService.IsAuthorized)
+        {
+            ShowTdxAuth();
+        }
+        if (UsesTdxQuant() && !_tdxAuthService.IsAuthorized)
+        {
+            StatusText = "未完成 TdxQuant 连接";
+            return;
+        }
+
+        try
+        {
+            await _tradingService.StartAsync();
+            IsRunning = _tradingService.IsRunning;
+            IsPaused = _tradingService.IsPaused;
+            StatusText = IsRunning ? "真实监控运行中" : "已停止";
+            _uiTimer.Start();
+            _logger.Info("用户启动真实行情与交易监控", "UI");
+            await LoadDataAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusText = "启动失败";
+            _logger.Error("启动真实监控失败", ex, "UI");
+            MessageBox.Show($"启动失败：{ex.Message}");
+        }
     }
 
     [RelayCommand]
@@ -246,8 +292,6 @@ public partial class MainViewModel : ObservableObject
             Status = StockStatus.Running
         };
         await _stockRepository.SaveConfigAsync(config);
-        if (_marketDataProvider is SimulatedMarketDataProvider sim)
-            sim.InitializeStock(config.StockCode, config.StockName, 10.0m);
         NewStockCode = string.Empty; NewStockName = string.Empty;
         await LoadDataAsync();
         _logger.Info($"添加股票 {config.StockCode}", "UI");
@@ -257,9 +301,15 @@ public partial class MainViewModel : ObservableObject
     private async Task DeleteStockAsync()
     {
         if (SelectedStock == null) return;
-        await _stockRepository.DeleteConfigAsync(SelectedStock.StockCode);
+        var stockCode = SelectedStock.StockCode;
+        await _stockRepository.DeleteConfigAsync(stockCode);
+        foreach (var group in _stockGroupStore.Load())
+        {
+            _stockGroupStore.RemoveStock(group.Name, stockCode);
+        }
+        LoadStockGroups();
         await LoadDataAsync();
-        _logger.Info($"删除股票 {SelectedStock.StockCode}", "UI");
+        _logger.Info($"删除股票 {stockCode}", "UI");
     }
 
     [RelayCommand]
@@ -362,19 +412,9 @@ public partial class MainViewModel : ObservableObject
         try
         {
             List<AiStockSelector.StockResult> results;
-
             if (AiInputMode == "公式")
             {
-                // 公式模式：优先走 AI API 路径（由 AiStockSelector 根据配置决定远程还是本地回退）
-                // AiStockSelector.SelectAsync 本身就支持把公式字符串当 condition 传给远程 API
-                results = await _aiStockSelector.SelectAsync(AiCondition, AiMarket, AiMaxCount);
-                if (results.Count == 0)
-                {
-                    // 如果 AI 路径返回空，尝试本地回退：对已监控股票用 StockFormulaParser.SelectByFormula 筛选
-                    var fallback = TryLocalFormulaFallback(AiCondition);
-                    if (fallback.Count > 0)
-                        results = fallback;
-                }
+                results = await SelectByRealFormulaAsync(AiCondition);
             }
             else
             {
@@ -415,39 +455,75 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    /// <summary>
-    /// 本地公式回退：对已监控股票用 StockFormulaParser 过滤
-    /// </summary>
-    private List<AiStockSelector.StockResult> TryLocalFormulaFallback(string formula)
+    /// <summary>使用监控股票的真实 TQ 日线执行本地公式，不构造伪 K 线。</summary>
+    private async Task<List<AiStockSelector.StockResult>> SelectByRealFormulaAsync(string formula)
+    {
+        if (_marketDataProvider is not TdxQuantMarketDataProvider tdxQuant)
+        {
+            throw new InvalidOperationException("公式选股需要 TdxQuant 真实历史行情");
+        }
+        var candidates = Stocks.Where(row => IsInAiMarket(row.StockCode)).Take(AiMaxCount).ToList();
+        if (candidates.Count == 0)
+        {
+            throw new InvalidOperationException("请先把候选股票加入监控列表，再执行本地公式选股");
+        }
+
+        var stockData = new Dictionary<string, List<StockFormulaParser.KlinePoint>>();
+        foreach (var row in candidates)
+        {
+            var klines = await tdxQuant.GetKlinesAsync(row.StockCode, 260, "1d", "none");
+            if (klines.Count == 0) continue;
+            stockData[row.StockCode] = klines.Select(kline => new StockFormulaParser.KlinePoint
+            {
+                Open = kline.Open,
+                Close = kline.Close,
+                High = kline.High,
+                Low = kline.Low,
+                Volume = kline.Volume
+            }).ToList();
+        }
+        if (stockData.Count == 0)
+        {
+            throw new InvalidOperationException("候选股票没有可用的真实日线数据");
+        }
+
+        var matched = StockFormulaParser.SelectByFormula(formula, stockData);
+        return matched.Select(code => new AiStockSelector.StockResult
+        {
+            StockCode = code,
+            StockName = Stocks.FirstOrDefault(row => row.StockCode == code)?.StockName ?? code
+        }).ToList();
+    }
+
+    private bool IsInAiMarket(string code)
+    {
+        var digits = code.Length >= 6 ? code[..6] : code;
+        return AiMarket switch
+        {
+            "sh" => digits.StartsWith("6"),
+            "sz" => digits.StartsWith("0") || digits.StartsWith("3"),
+            "cyb" => digits.StartsWith("3"),
+            "kcb" => digits.StartsWith("688"),
+            _ => true
+        };
+    }
+
+    /// <summary>按当前监控股票的真实快照计算市场情绪。</summary>
+    [RelayCommand]
+    private async Task CalculateSentimentAsync()
     {
         try
         {
-            if (Stocks.Count == 0) return new List<AiStockSelector.StockResult>();
-            // 简化：对每只已监控股票构造一个包含当前价的 KlinePoint 列表（取最近一次快照作 Close）
-            var stockData = new Dictionary<string, List<StockFormulaParser.KlinePoint>>();
-            foreach (var row in Stocks)
-            {
-                stockData[row.StockCode] = new List<StockFormulaParser.KlinePoint>
-                {
-                    new() { Close = row.CurrentPrice, Open = row.CurrentPrice, High = row.CurrentPrice, Low = row.CurrentPrice, Volume = 0 }
-                };
-            }
-            var matched = StockFormulaParser.SelectByFormula(formula, stockData);
-            var results = new List<AiStockSelector.StockResult>();
-            foreach (var code in matched)
-            {
-                var row = Stocks.FirstOrDefault(s => s.StockCode == code);
-                results.Add(new AiStockSelector.StockResult
-                {
-                    StockCode = code,
-                    StockName = row?.StockName ?? code
-                });
-            }
-            return results;
+            var sentiment = await _sentimentService.GetSentimentAsync(
+                Stocks.Select(row => row.StockCode).ToList(),
+                AiMarket);
+            SentimentText = $"上涨 {sentiment.BullishPercent:F1}% / 下跌 {sentiment.BearishPercent:F1}% / " +
+                            $"平盘 {sentiment.FlatPercent:F1}%（{sentiment.Source}，{sentiment.UpdatedAt:HH:mm:ss}）";
         }
-        catch
+        catch (Exception ex)
         {
-            return new List<AiStockSelector.StockResult>();
+            SentimentText = "无法计算";
+            MessageBox.Show($"市场情绪计算失败：{ex.Message}");
         }
     }
 
@@ -666,13 +742,14 @@ public partial class MainViewModel : ObservableObject
     private async Task CancelOrderAsync()
     {
         if (SelectedOrder == null) return;
-        if (SelectedOrder.Status != OrderStatus.Pending)
+        if (SelectedOrder.Status is not (OrderStatus.Pending or OrderStatus.Submitted
+            or OrderStatus.PartiallyFilled))
         {
-            MessageBox.Show("只有待成交订单可撤单");
+            MessageBox.Show("只有待报、已报或部分成交的委托可申请撤单");
             return;
         }
         var ok = await _tradingService.CancelOrderAsync(SelectedOrder.OrderId);
-        MessageBox.Show(ok ? "撤单成功" : "撤单失败");
+        MessageBox.Show(ok ? "撤单请求已受理，请等待真实委托回报确认" : "撤单请求未受理");
         await RefreshUiAsync();
     }
 
@@ -710,43 +787,72 @@ public partial class MainViewModel : ObservableObject
         var def = new ServiceSettings();
         var json = JsonSerializer.Serialize(def, new JsonSerializerOptions { WriteIndented = true });
         File.WriteAllText(StockAutoTrader.Core.PortablePathHelper.GetConfigPath(), json);
-        LoadSettingsToUi();
-        MessageBox.Show("已恢复默认设置，重启程序后生效");
+        LoadSettingsToUi(def);
+        MessageBox.Show("已恢复默认真实 TdxQuant 设置，重启程序后生效");
     }
 
     [RelayCommand]
-    private void ExportConfig()
+    private async Task ExportConfig()
     {
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
-            Filter = "JSON 文件|*.json",
-            FileName = $"stock_config_{DateTime.Now:yyyyMMdd}.json"
+            Filter = "完整便携备份|*.zip",
+            FileName = $"stock_auto_trader_backup_{DateTime.Now:yyyyMMdd_HHmmss}.zip"
         };
-        if (dlg.ShowDialog() != true) return;
-        var configs = _stockRepository.GetAllConfigsAsync().GetAwaiter().GetResult();
-        File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(configs, new JsonSerializerOptions { WriteIndented = true }));
-        MessageBox.Show("配置已导出");
-    }
-
-    [RelayCommand]
-    private void ImportConfig()
-    {
-        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "JSON 文件|*.json" };
         if (dlg.ShowDialog() != true) return;
         try
         {
-            var json = File.ReadAllText(dlg.FileName);
-            var configs = JsonSerializer.Deserialize<List<StockConfig>>(json);
-            if (configs == null) return;
-            foreach (var cfg in configs)
-                _stockRepository.SaveConfigAsync(cfg).GetAwaiter().GetResult();
-            _ = LoadDataAsync();
-            MessageBox.Show($"已导入 {configs.Count} 条配置");
+            await _portableBackupService.CreateBackupAsync(dlg.FileName);
+            MessageBox.Show("完整备份已创建，包含设置、数据库、分组、策略、日记、订单和日志。\n" +
+                "备份含当前接口配置，请妥善保管。", "备份完成");
         }
         catch (Exception ex)
         {
-            MessageBox.Show("导入失败：" + ex.Message);
+            MessageBox.Show("备份失败：" + ex.Message, "备份失败", MessageBoxButton.OK, MessageBoxImage.Error);
         }
+    }
+
+    [RelayCommand]
+    private async Task ImportConfig()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Filter = "完整便携备份|*.zip|旧版股票配置|*.json"
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            if (Path.GetExtension(dlg.FileName).Equals(".json", StringComparison.OrdinalIgnoreCase))
+            {
+                await ImportLegacyStockConfigsAsync(dlg.FileName);
+                return;
+            }
+            await _portableBackupService.ScheduleRestoreAsync(dlg.FileName);
+            MessageBox.Show("恢复包已通过安全校验并暂存，当前数据尚未修改。\n" +
+                "请关闭并重新启动程序，启动时会在数据库和日志打开前完成恢复。", "等待重启恢复");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("恢复包无效或暂存失败：" + ex.Message, "恢复失败",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    /// <summary>兼容旧版纯股票配置 JSON；新备份统一使用完整 ZIP。</summary>
+    private async Task ImportLegacyStockConfigsAsync(string path)
+    {
+        var json = await File.ReadAllTextAsync(path);
+        var configs = JsonSerializer.Deserialize<List<StockConfig>>(json)
+            ?? throw new InvalidDataException("股票配置 JSON 为空。");
+        if (configs.Any(config => string.IsNullOrWhiteSpace(config.StockCode)
+            || config.StockCode.Length != 6 || !config.StockCode.All(char.IsDigit)))
+            throw new InvalidDataException("股票配置包含无效的 6 位股票代码。");
+        foreach (var config in configs)
+        {
+            await _stockRepository.SaveConfigAsync(config);
+        }
+        await LoadDataAsync();
+        MessageBox.Show($"已导入 {configs.Count} 条旧版股票配置");
     }
 
     [RelayCommand]
@@ -819,10 +925,7 @@ public partial class MainViewModel : ObservableObject
             rows.Add(row);
         }
         Stocks = rows;
-
-        if (_marketDataProvider is SimulatedMarketDataProvider sim)
-            foreach (var cfg in configs)
-                sim.InitializeStock(cfg.StockCode, cfg.StockName, 10.0m);
+        RefreshStocksView();
 
         await RefreshUiAsync();
     }
@@ -831,18 +934,29 @@ public partial class MainViewModel : ObservableObject
     {
         try
         {
+            var selectedCode = SelectedPosition?.StockCode;
             Account = await _tradingService.GetAccountAsync();
-            Positions = new ObservableCollection<Position>(await _tradingService.GetPositionsAsync());
+            var positions = await _tradingService.GetPositionsAsync();
             Orders = new ObservableCollection<Order>(await _tradingService.GetOrdersAsync());
-            Trades = new ObservableCollection<Trade>(await _tradingService.GetTradesAsync());
+            if (DateTime.Now - _lastTradesLoadedAt >= TimeSpan.FromMinutes(1))
+            {
+                Trades = new ObservableCollection<Trade>(await _tradingService.GetTradesAsync());
+                _lastTradesLoadedAt = DateTime.Now;
+            }
             Logs = new ObservableCollection<TradingLog>(await _tradingService.GetLogsAsync());
 
             var configs = await _stockRepository.GetAllConfigsAsync();
-            var snapshots = await _marketDataProvider.GetSnapshotsAsync(configs.Select(c => c.StockCode));
-            var snapMap = snapshots.ToDictionary(s => s.StockCode, s => s);
-            var positions = await _tradingService.GetPositionsAsync();
-            var posMap = positions.ToDictionary(p => p.StockCode, p => p);
+            var codes = configs.Select(config => config.StockCode)
+                .Concat(positions.Select(position => position.StockCode))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var snapshots = await _marketDataProvider.GetSnapshotsAsync(codes);
+            var snapMap = snapshots.ToDictionary(s => s.StockCode, s => s, StringComparer.OrdinalIgnoreCase);
+            EnrichPositions(positions, configs, snapMap);
+            Positions = new ObservableCollection<Position>(positions);
+            SelectedPosition = Positions.FirstOrDefault(position => position.StockCode == selectedCode);
 
+            var posMap = positions.ToDictionary(p => p.StockCode, p => p, StringComparer.OrdinalIgnoreCase);
             foreach (var row in Stocks)
             {
                 if (snapMap.TryGetValue(row.StockCode, out var snap))
@@ -852,106 +966,167 @@ public partial class MainViewModel : ObservableObject
                 }
                 if (posMap.TryGetValue(row.StockCode, out var pos))
                 {
-                    row.HoldingQuantity = pos.TotalQuantity;
-                    row.AvailableQuantity = pos.AvailableQuantity;
-                    row.CostPrice = pos.AverageCost;
-                    row.MarketValue = pos.MarketValue;
-                    row.UnrealizedPnl = pos.UnrealizedPnl;
-                    row.UnrealizedPnlPercent = pos.UnrealizedPnlPercent;
+                    UpdateStockRowPosition(row, pos);
+                }
+                else
+                {
+                    UpdateStockRowPosition(row, null);
                 }
             }
+            UpdatePortfolioCharts();
+            UpdateMemoryStatus();
         }
-        catch (Exception ex) { _logger.Error("刷新界面失败", ex, "UI"); }
+        catch (Exception ex)
+        {
+            StatusText = "数据刷新失败";
+            _logger.Error("刷新真实账户或行情失败", ex, "UI");
+        }
     }
 
-    /// <summary>
-    /// 选中持仓变化时更新价格走势图
-    /// </summary>
+    /// <summary>用真实快照补齐 TQ 持仓接口未提供的名称、现价、市值和浮动盈亏。</summary>
+    private static void EnrichPositions(
+        IEnumerable<Position> positions,
+        IReadOnlyCollection<StockConfig> configs,
+        IReadOnlyDictionary<string, MarketDataSnapshot> snapshots)
+    {
+        foreach (var position in positions)
+        {
+            var config = configs.FirstOrDefault(item =>
+                item.StockCode.Equals(position.StockCode, StringComparison.OrdinalIgnoreCase));
+            position.StockName = config?.StockName ?? position.StockCode;
+            if (!snapshots.TryGetValue(position.StockCode, out var snapshot)) continue;
+            position.CurrentPrice = snapshot.CurrentPrice;
+            position.MarketValue = snapshot.CurrentPrice * position.TotalQuantity;
+            position.UnrealizedPnl = (snapshot.CurrentPrice - position.AverageCost) * position.TotalQuantity;
+            position.UnrealizedPnlPercent = position.AverageCost > 0
+                ? (snapshot.CurrentPrice - position.AverageCost) / position.AverageCost * 100m
+                : 0m;
+            position.UpdatedAt = snapshot.Timestamp;
+        }
+    }
+
+    private static void UpdateStockRowPosition(StockRow row, Position? position)
+    {
+        row.HoldingQuantity = position?.TotalQuantity ?? 0;
+        row.AvailableQuantity = position?.AvailableQuantity ?? 0;
+        row.CostPrice = position?.AverageCost ?? 0m;
+        row.MarketValue = position?.MarketValue ?? 0m;
+        row.UnrealizedPnl = position?.UnrealizedPnl ?? 0m;
+        row.UnrealizedPnlPercent = position?.UnrealizedPnlPercent ?? 0m;
+    }
+
+    /// <summary>选中持仓变化时读取真实历史价格，60 秒内避免重复请求同一股票。</summary>
     partial void OnSelectedPositionChanged(Position? value)
     {
-        UpdatePriceChart(value);
+        _ = UpdatePriceChartAsync(value);
     }
 
-    /// <summary>
-    /// 构建价格走势图（从持仓最近的成交价 + 模拟近 30 个点）
-    /// </summary>
-    private void UpdatePriceChart(Position? pos)
+    private async Task UpdatePriceChartAsync(Position? position)
     {
-        if (pos == null || pos.AverageCost <= 0)
+        var requestId = Interlocked.Increment(ref _priceChartRequestId);
+        if (position == null)
         {
-            PriceChartSeries = Array.Empty<ISeries>();
+            ClearPriceChart("请选择持仓");
+            return;
+        }
+        if (position.StockCode == _lastPriceChartCode
+            && DateTime.Now - _lastPriceChartLoadedAt < TimeSpan.FromMinutes(1))
+        {
+            return;
+        }
+        if (_marketDataProvider is not TdxQuantMarketDataProvider tdxQuant)
+        {
+            ClearPriceChart("价格走势需要 TdxQuant 真实历史行情");
             return;
         }
 
-        // 以成本价为基准生成 30 个价格点的走势（实际可从行情历史读取）
-        var basePrice = pos.AverageCost;
-        var values = new List<double>();
-        var rnd = new Random(pos.StockCode.GetHashCode());
-        var price = (double)basePrice;
-        for (var i = 0; i < 30; i++)
+        PriceChartStatus = $"正在加载 {position.StockCode} 真实日线...";
+        try
         {
-            price += rnd.NextDouble() * (double)basePrice * 0.01 - (double)basePrice * 0.005;
-            values.Add(Math.Round(price, 2));
-        }
-        values.Add((double)pos.CurrentPrice); // 最后一点为当前价
-
-        PriceChartSeries = new ISeries[]
-        {
-            new LineSeries<double>
+            var klines = await tdxQuant.GetKlinesAsync(position.StockCode, 30, "1d", "none");
+            if (requestId != _priceChartRequestId) return;
+            if (klines.Count == 0)
             {
-                Name = pos.StockName,
-                Values = values,
-                GeometrySize = 4,
-                LineSmoothness = 0.5
+                ClearPriceChart("该股票没有可用真实日线");
+                return;
             }
-        };
-
-        // 饼图：仓位分布（按市值）
-        if (Positions.Count > 0)
-        {
-            PositionPieSeries = new ISeries[]
+            PriceChartSeries = new ISeries[]
             {
-                new PieSeries<Position>
+                new LineSeries<double>
                 {
-                    Name = "仓位分布",
-                    Values = Positions.ToList(),
-                    ScalesYAt = 0,
-                    InnerRadius = 50,
-                    RelativeOuterRadius = 0.9,
-                    Fill = null,
-                    Mapping = (p, _) => new double[] { (double)p.MarketValue }
+                    Name = position.StockName,
+                    Values = klines.Select(kline => (double)kline.Close).ToArray(),
+                    GeometrySize = 3,
+                    LineSmoothness = 0
                 }
             };
+            PriceChartXAxes = new[]
+            {
+                new Axis { Labels = klines.Select(kline => kline.DateTime.ToString("MM-dd")).ToArray() }
+            };
+            PriceChartStatus = $"{klines.Count} 根真实日线；截至 {klines[^1].DateTime:yyyy-MM-dd}";
+            _lastPriceChartCode = position.StockCode;
+            _lastPriceChartLoadedAt = DateTime.Now;
         }
-        else
+        catch (Exception ex)
         {
-            PositionPieSeries = Array.Empty<ISeries>();
+            if (requestId == _priceChartRequestId) ClearPriceChart($"历史行情加载失败：{ex.Message}");
         }
+    }
 
-        // 柱状图：盈亏对比（每只持仓的浮动盈亏）
-        if (Positions.Count > 0)
-        {
-            ProfitLossColumnSeries = new ISeries[]
+    private void ClearPriceChart(string status)
+    {
+        PriceChartSeries = Array.Empty<ISeries>();
+        PriceChartXAxes = Array.Empty<Axis>();
+        PriceChartStatus = status;
+        _lastPriceChartCode = string.Empty;
+        _lastPriceChartLoadedAt = DateTime.MinValue;
+    }
+
+    /// <summary>仓位与盈亏图只使用当前真实持仓数据。</summary>
+    private void UpdatePortfolioCharts()
+    {
+        PositionPieSeries = Positions.Where(position => position.MarketValue > 0)
+            .Select(position => new PieSeries<double>
+            {
+                Name = $"{position.StockCode} {position.StockName}",
+                Values = new[] { (double)position.MarketValue },
+                InnerRadius = 50
+            })
+            .Cast<ISeries>()
+            .ToArray();
+        ProfitLossColumnSeries = Positions.Count == 0
+            ? Array.Empty<ISeries>()
+            : new ISeries[]
             {
                 new ColumnSeries<double>
                 {
                     Name = "浮动盈亏",
-                    Values = Positions.Select(p => (double)p.UnrealizedPnl).ToArray(),
-                    ScalesYAt = 0
+                    Values = Positions.Select(position => (double)position.UnrealizedPnl).ToArray()
                 }
             };
-        }
-        else
+        ProfitLossXAxes = new[]
         {
-            ProfitLossColumnSeries = Array.Empty<ISeries>();
-        }
+            new Axis { Labels = Positions.Select(position => position.StockCode).ToArray() }
+        };
     }
 
     private void UpdateTdxAuthStatus()
     {
         TdxAuthStatusText = _tdxAuthService.IsAuthorized
-            ? $"✅ 已授权（过期 {_settings.TdxAuthExpiresAt:yyyy-MM-dd HH:mm}）"
-            : "❌ 未授权";
+            ? $"连接测试成功：account_id={_settings.TdxQuantAccountId}，{_settings.TdxLastConnectionAt:yyyy-MM-dd HH:mm:ss}"
+            : "未完成 TdxQuant 真实连接测试";
+    }
+
+    private bool UsesTdxQuant()
+        => string.Equals(_settings.MarketDataProvider, "TdxQuant", StringComparison.OrdinalIgnoreCase)
+           || string.Equals(_settings.TradeExecutor, "TdxQuant", StringComparison.OrdinalIgnoreCase);
+
+    private void UpdateMemoryStatus()
+    {
+        _memoryMonitorService.RefreshMemory();
+        MemoryStatusText = $"私有内存 {_memoryMonitorService.PrivateMemoryMb}MB / " +
+                           $"{_memoryMonitorService.HardLimitMb}MB；工作集 {_memoryMonitorService.WorkingSetMb}MB";
     }
 
     [RelayCommand]
@@ -963,7 +1138,14 @@ public partial class MainViewModel : ObservableObject
         };
         window.ShowDialog();
         UpdateTdxAuthStatus();
-        SaveSettingsCommand.Execute(null); // 授权后立即持久化
+        if (!window.Authorized)
+        {
+            StatusText = "TdxQuant 尚未完成真实连接测试";
+            return;
+        }
+        SaveSettingsCommand.Execute(null); // 仅在真实 stock_account 测试成功后持久化。
+        StatusText = "TdxQuant 连接成功";
+        _ = LoadDataAsync();
     }
 
     [RelayCommand]
@@ -987,31 +1169,73 @@ public partial class MainViewModel : ObservableObject
             MessageBox.Show("请先选择一只股票");
             return;
         }
-
         var groupName = Microsoft.VisualBasic.Interaction.InputBox(
             $"请输入分组名称（将 {SelectedStock.StockCode} {SelectedStock.StockName} 分到该分组）",
             "分组管理",
             "自选股");
-
         if (string.IsNullOrWhiteSpace(groupName)) return;
 
-        var group = StockGroups.FirstOrDefault(g => g.Name == groupName);
-        if (group == null)
+        try
         {
-            group = new StockGroup { Name = groupName };
-            StockGroups.Add(group);
+            _stockGroupStore.AddStock(groupName, SelectedStock.StockCode);
+            LoadStockGroups(groupName.Trim());
+            _logger.Info($"将 {SelectedStock.StockCode} 持久化到分组「{groupName.Trim()}」", "UI");
         }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"保存分组失败：{ex.Message}");
+        }
+    }
 
-        if (!group.Codes.Contains(SelectedStock.StockCode))
+    /// <summary>从当前筛选分组移除选中股票，并立即写入磁盘。</summary>
+    [RelayCommand]
+    private void UngroupStocks()
+    {
+        if (SelectedStock == null || SelectedStockGroup == null || SelectedStockGroup.Name == "全部")
         {
-            group.Codes.Add(SelectedStock.StockCode);
-            _logger.Info($"将 {SelectedStock.StockCode} 分到分组「{groupName}」", "UI");
-            MessageBox.Show($"已将 {SelectedStock.StockCode} 分到分组「{groupName}」\n当前分组共 {group.Codes.Count} 只股票");
+            MessageBox.Show("请先选择具体分组和股票");
+            return;
         }
-        else
+        try
         {
-            MessageBox.Show($"{SelectedStock.StockCode} 已在分组「{groupName}」中");
+            _stockGroupStore.RemoveStock(SelectedStockGroup.Name, SelectedStock.StockCode);
+            LoadStockGroups(SelectedStockGroup.Name);
         }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"移出分组失败：{ex.Message}");
+        }
+    }
+
+    private void LoadStockGroups(string? selectedName = null)
+    {
+        StockGroups.Clear();
+        StockGroups.Add(new StockGroup { Name = "全部" });
+        foreach (var data in _stockGroupStore.Load())
+        {
+            StockGroups.Add(new StockGroup
+            {
+                Name = data.Name,
+                Codes = new ObservableCollection<string>(data.Codes)
+            });
+        }
+        SelectedStockGroup = StockGroups.FirstOrDefault(group => group.Name == selectedName)
+            ?? StockGroups[0];
+    }
+
+    private void RefreshStocksView()
+    {
+        var view = CollectionViewSource.GetDefaultView(Stocks);
+        view.Filter = item => item is StockRow row
+            && (SelectedStockGroup == null || SelectedStockGroup.Name == "全部"
+                || SelectedStockGroup.Codes.Contains(row.StockCode));
+        StocksView = view;
+        StocksView.Refresh();
+    }
+
+    partial void OnSelectedStockGroupChanged(StockGroup? value)
+    {
+        StocksView?.Refresh();
     }
 }
 

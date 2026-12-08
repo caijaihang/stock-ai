@@ -4,6 +4,7 @@ using System.Windows.Input;
 using Microsoft.Extensions.DependencyInjection;
 using StockAutoTrader.App.ViewModels;
 using StockAutoTrader.App.Windows;
+using StockAutoTrader.Core.Interfaces;
 using StockAutoTrader.Infrastructure.Services;
 
 namespace StockAutoTrader.App;
@@ -19,6 +20,19 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         _settings = App.ServiceProvider.GetRequiredService<ServiceSettings>();
+        Loaded += MainWindow_Loaded;
+    }
+
+    /// <summary>首次使用真实 TdxQuant 时弹出官方文档与本机账号连接窗口。</summary>
+    private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        var usesTdxQuant = string.Equals(_settings.MarketDataProvider, "TdxQuant", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(_settings.TradeExecutor, "TdxQuant", StringComparison.OrdinalIgnoreCase);
+        var connection = App.ServiceProvider.GetRequiredService<TdxOAuthService>();
+        if (usesTdxQuant && !connection.IsAuthorized && DataContext is MainViewModel viewModel)
+        {
+            viewModel.ShowTdxAuthCommand.Execute(null);
+        }
     }
 
     /// <summary>
@@ -39,7 +53,8 @@ public partial class MainWindow : Window
     {
         if (StockDataGrid.SelectedItem is ViewModels.StockRow selected && !string.IsNullOrWhiteSpace(selected.StockCode))
         {
-            var chartWindow = new TdxMinuteChartWindow(selected.StockCode, _settings)
+            var marketDataProvider = App.ServiceProvider.GetRequiredService<IMarketDataProvider>();
+            var chartWindow = new TdxMinuteChartWindow(selected.StockCode, marketDataProvider)
             {
                 Owner = this
             };
