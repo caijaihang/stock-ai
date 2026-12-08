@@ -93,7 +93,8 @@ public sealed class PortableBackupServiceTests
         File.WriteAllText(Path.Combine(dataDirectory, "strategies", "trend.json"), "策略数据");
         File.WriteAllText(Path.Combine(dataDirectory, "trading_diary.json"), "日记数据");
         File.WriteAllText(Path.Combine(appDirectory, "logs", "trading.log"), "日志数据");
-        using var connection = new SqliteConnection($"Data Source={Path.Combine(dataDirectory, "stock_auto_trader.db")}");
+        // Pooling=False：连接池会保留文件句柄，Windows 上无法在测试结束时删除临时目录。
+        using var connection = new SqliteConnection($"Data Source={Path.Combine(dataDirectory, "stock_auto_trader.db")};Pooling=False");
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "CREATE TABLE BackupValue(Value INTEGER); INSERT INTO BackupValue VALUES(42);";
@@ -103,7 +104,7 @@ public sealed class PortableBackupServiceTests
     private static int ReadDatabaseValue(string appDirectory)
     {
         var path = Path.Combine(appDirectory, "data", "stock_auto_trader.db");
-        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly");
+        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "SELECT Value FROM BackupValue";

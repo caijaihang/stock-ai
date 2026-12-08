@@ -152,13 +152,14 @@ public sealed class PortableBackupService
         input.CopyTo(output);
     }
 
-    /// <summary>通过 SQLite Backup API 复制数据库当前一致视图。</summary>
+    /// <summary>通过 SQLite Backup API 复制数据库当前一致视图。
+    /// 使用 Pooling=False：连接池会保留文件句柄，Windows 上会导致后续移动/删除失败。</summary>
     private static void BackupDatabase(string sourcePath, string destinationPath)
     {
         if (!File.Exists(sourcePath)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
-        using var source = new SqliteConnection($"Data Source={sourcePath};Mode=ReadOnly");
-        using var destination = new SqliteConnection($"Data Source={destinationPath}");
+        using var source = new SqliteConnection($"Data Source={sourcePath};Mode=ReadOnly;Pooling=False");
+        using var destination = new SqliteConnection($"Data Source={destinationPath};Pooling=False");
         source.Open();
         destination.Open();
         source.BackupDatabase(destination);
@@ -213,11 +214,12 @@ public sealed class PortableBackupService
         ValidateDatabase(Path.Combine(payload, "data", "stock_auto_trader.db"));
     }
 
-    /// <summary>确认暂存数据库可打开且 SQLite quick_check 返回 ok。</summary>
+    /// <summary>确认暂存数据库可打开且 SQLite quick_check 返回 ok。
+    /// Pooling=False 确保校验后立即释放文件，Windows 上才能移动恢复目录。</summary>
     private static void ValidateDatabase(string path)
     {
         if (!File.Exists(path)) return;
-        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly");
+        using var connection = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
         connection.Open();
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA quick_check;";
